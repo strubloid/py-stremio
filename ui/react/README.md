@@ -6,21 +6,37 @@ environment as the CLI.
 ## Development
 
 From the repository root, activate the project's virtual environment and install the
-optional API dependencies if needed:
+optional API dependencies and frontend dependencies if needed:
 
 ```bash
 python -m pip install -e '.[api]'
-cd ui/react
-npm install
+npm --prefix ui/react install
 npm run dev
 ```
 
-`npm run dev` starts `py-stremio-api` first, waits for port 8765, then starts Vite.
+`npm run dev` starts `py-stremio-api` first, waits for the configured API port, then starts Vite.
 The API reloads when Python files change, so schema and metadata updates are picked up
 without leaving the dashboard on an older backend process.
-Use `PY_STREMIO_API_BIN` when the entry point is outside `PATH`, or
-`PY_STREMIO_API_PORT` to select a different local port. `npm run dev:web` runs only
+Set `PY_STREMIO_API_PORT` and `PY_STREMIO_FRONTEND_PORT` in the repository-root `.env`
+to reserve the dashboard ports (defaults `8765` and `5173`). `npm run dev:web` runs only
 Vite when an API process is already running.
+
+From the repository root, background startup works on Windows and other platforms:
+
+```bash
+npm run start-backend
+npm run start-frontend
+npm run stop-frontend
+npm run stop-backend
+# Or stop both:
+npm run stop
+```
+
+Each background service has its own process record and log under `ui/react/.runtime/`. Stop commands
+target only the process started by the corresponding start command, including its child
+process tree on Windows. A port collision is surfaced in that service's log; choose a free
+port in the root `.env` and restart it. Set `PY_STREMIO_API_BIN` when the API executable is
+outside the project environment or `PATH`.
 
 ## Build and checks
 

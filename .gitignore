@@ -12,6 +12,7 @@ build/
 develop-eggs/
 dist/
 py_stremio/api/static/
+ui/react/.runtime/
 downloads/
 eggs/
 .eggs/

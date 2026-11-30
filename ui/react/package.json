@@ -5,6 +5,11 @@
   "type": "module",
   "scripts": {
     "dev": "node scripts/dev.mjs",
+    "start-backend": "node scripts/service.mjs start backend",
+    "start-frontend": "node scripts/service.mjs start frontend",
+    "stop-backend": "node scripts/service.mjs stop backend",
+    "stop-frontend": "node scripts/service.mjs stop frontend",
+    "stop": "node scripts/service.mjs stop all",
     "dev:web": "vite",
     "dev:api": "py-stremio-api",
     "build": "tsc -b && vite build",

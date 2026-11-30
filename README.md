@@ -22,10 +22,10 @@ py-stremio-cron 2     # update metadata + download
 py-stremio-cron 3     # update metadata
 py-stremio-cron 4     # download missing episodes
 
-# Optional local dashboard (build its assets first)
+# Optional local dashboard (install its Node dependencies once)
 pip install -e '.[api]'
-cd ui/react && npm install && npm run build
-cd ../.. && py-stremio-api
+npm --prefix ui/react install
+npm run build-dashboard
 ```
 
 ## Folder Structure
@@ -125,9 +125,18 @@ py-stremio-api                 # local dashboard at http://127.0.0.1:8765
 
 The dashboard needs the optional `api` extra and a built frontend (`npm run build` from
 `ui/react`). It binds to localhost by default; set `PY_STREMIO_API_TOKEN` to require a
-Bearer token. For frontend development, run `npm run dev` from `ui/react`; it starts
-the API and Vite together. It checks the project’s `venv` and `.venv` before using
-`PATH`; set `PY_STREMIO_API_BIN` to override the executable path.
+Bearer token. From the repository root, `npm run dev` starts the API and Vite together.
+Set `PY_STREMIO_API_PORT` and `PY_STREMIO_FRONTEND_PORT` in
+`.env` (defaults `8765` and `5173`); Vite refuses to silently switch ports. The API
+launcher checks the project’s `venv` and `.venv` before using `PATH`; set
+`PY_STREMIO_API_BIN` to override the executable path.
+
+For independently managed background processes, run `npm run start-backend` and
+`npm run start-frontend` from the repository root. Stop them with `npm run stop-backend`,
+`npm run stop-frontend`, or `npm run stop` to stop both. These commands track the exact
+child process IDs (including child processes on Windows); they do not kill unrelated
+applications that happen to use the same port. Logs and process records are kept under
+`ui/react/.runtime/`.
 
 The dashboard includes Home, Series, Films, Calendar, Activity, and Settings views. It
 groups series into clickable titles and seasons, with episode file details, watched

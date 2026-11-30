@@ -1,0 +1,14 @@
+{
+  "name": "py-stremio-workspace",
+  "private": true,
+  "scripts": {
+    "dev": "node ui/react/scripts/dev.mjs",
+    "start-backend": "node ui/react/scripts/service.mjs start backend",
+    "start-frontend": "node ui/react/scripts/service.mjs start frontend",
+    "stop-backend": "node ui/react/scripts/service.mjs stop backend",
+    "stop-frontend": "node ui/react/scripts/service.mjs stop frontend",
+    "stop": "node ui/react/scripts/service.mjs stop all",
+    "build-dashboard": "npm --prefix ui/react run build",
+    "lint-dashboard": "npm --prefix ui/react run lint"
+  }
+}

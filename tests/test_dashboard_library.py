@@ -658,4 +658,28 @@ def test_remove_series_from_library_keeps_media_file(tmp_path, monkeypatch):
         assert fetchone("SELECT id FROM files WHERE owner_id = ?", (season_id,)) is None
         assert media.read_bytes() == b"video"
     close_connection()
-    close_connection()
+
+
+def test_session_controls_ignore_non_interactive_download_ui(monkeypatch):
+    from py_stremio.services import session_controls
+
+    monkeypatch.setenv("PY_STREMIO_API_TOKEN", "test-token")
+    ui = object()
+    monkeypatch.setattr(session_controls, "_active_ui", None)
+
+    session_controls.register_download_ui(ui)
+
+    assert session_controls.apply_session_controls() is None
+    assert session_controls.apply_session_controls(workers=4) is None
+    with TestClient(app) as client:
+        headers = {"Authorization": "Bearer test-token"}
+        response = client.get("/api/controls", headers=headers)
+        assert response.status_code == 200
+        assert response.json() is None
+
+        response = client.post(
+            "/api/controls",
+            headers=headers,
+            json={"threads": 4, "speed_percent": 50, "allow_4k": False},
+        )
+        assert response.status_code == 409
