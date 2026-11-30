@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Activity, ArrowDownToLine, Search, Settings2, Tv } from 'lucide-react'
+import { Activity, ArrowDownToLine, Newspaper, Search, Settings2, Tv } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -24,6 +24,8 @@ import type { CalendarData } from '@/calendar/CalendarPage'
 import { SettingsPage } from '@/settings/SettingsPage'
 import type { SettingsUpdate, SettingsValues } from '@/settings/SettingsPage'
 import { DownloadPage } from '@/download/DownloadPage'
+import { NewsPage } from '@/news/NewsPage'
+import type { NewsItem } from '@/news/NewsPage'
 import './App.css'
 
 type LibraryResponse = { entries: LibraryEntry[]; series_seasons: number; movies: number; missing: number; known_seasons?: { series_id: number; seasons: KnownSeason[] }[] }
@@ -55,9 +57,12 @@ type ProgressEvent = DownloadProgressSnapshot & { id: number; message: string }
 type JobOutputLine = { id: number; message: string; timestamp: string; status?: string; item?: LibraryMetadataRow }
 
 export function App() {
-  const [token, setToken] = useState(() => sessionStorage.getItem('py-stremio-token') ?? '')
+  const [token] = useState(() => sessionStorage.getItem('py-stremio-token') ?? '')
   const [library, setLibrary] = useState<LibraryResponse | null>(null)
   const [spotlight, setSpotlight] = useState<SpotlightItem[]>([])
+  const [newsItems, setNewsItems] = useState<NewsItem[]>([])
+  const [newsLoading, setNewsLoading] = useState(true)
+  const [newsError, setNewsError] = useState<string | null>(null)
   const [jobs, setJobs] = useState<JobsResponse | null>(null)
   const [addons, setAddons] = useState<AddonHealth[]>([])
   const [controls, setControls] = useState<ControlValues | null>(null)
@@ -87,6 +92,7 @@ export function App() {
     if (path === '/films' || path === '/movies') return 'movies'
     if (path === '/settings') return 'settings'
     if (path === '/download') return 'download'
+    if (path === '/news') return 'news'
     if (path === '/libray' || path === '/library') return 'library'
     return 'home'
   })
@@ -132,7 +138,7 @@ export function App() {
 
   const applyJobsSnapshot = useCallback((jobsData: JobsResponse) => {
     setJobs(jobsData)
-    const activeJob = jobsData.active[0]
+    const activeJob = jobsData.active.find((job) => job.job === 'download' || job.job === 'download-quick') ?? jobsData.active[0]
     const recentOperation = activeJob
       ? activeJob
       : jobsData.history.find((job) => ['configs', 'download', 'download-quick'].includes(job.job) && job.output?.length)
@@ -237,7 +243,6 @@ export function App() {
   }, [applyJobsSnapshot, token])
 
   useEffect(() => {
-    sessionStorage.setItem('py-stremio-token', token)
     const frame = window.requestAnimationFrame(() => void refresh())
     const timer = window.setInterval(() => void refresh(), 15000)
     return () => {
@@ -253,22 +258,49 @@ export function App() {
         : path === '/films' || path === '/movies' ? 'movies'
           : path === '/settings' ? 'settings'
             : path === '/download' ? 'download'
-              : path === '/libray' || path === '/library' ? 'library'
-                : 'home')
+              : path === '/news' ? 'news'
+                : path === '/libray' || path === '/library' ? 'library'
+                  : 'home')
     }
     window.addEventListener('popstate', syncSectionFromPath)
     return () => window.removeEventListener('popstate', syncSectionFromPath)
   }, [])
 
+  const refreshNews = useCallback(async () => {
+    const headers = token ? { Authorization: `Bearer ${token}` } : undefined
+    try {
+      const response = await fetch('/api/news', { headers })
+      if (!response.ok) throw new Error(response.status === 401 ? 'The API token was rejected.' : 'Could not load download news.')
+      setNewsItems((await response.json() as { items: NewsItem[] }).items)
+      setNewsError(null)
+    } catch (caught) {
+      setNewsError(caught instanceof Error ? caught.message : 'Could not load download news.')
+    } finally {
+      setNewsLoading(false)
+    }
+  }, [token])
+
   useEffect(() => {
-    if (section !== 'download' || (!busyAction && !jobs?.active.length)) return
+    if (section !== 'news') return
+    void Promise.resolve().then(refreshNews)
+    const timer = window.setInterval(() => void refreshNews(), 15000)
+    return () => window.clearInterval(timer)
+  }, [refreshNews, section])
+
+  const activeJobNames = jobs?.active.map((job) => job.job).join('|') ?? ''
+
+  useEffect(() => {
+    if (section !== 'download' || (!busyAction && !activeJobNames)) return
     const pollJobOutput = async () => {
       const headers = token ? { Authorization: `Bearer ${token}` } : undefined
       const response = await fetch('/api/jobs', { headers })
       if (!response.ok) return
       const jobsData = await response.json() as JobsResponse
       applyJobsSnapshot(jobsData)
-      if (jobs?.active.length && !jobsData.active.length) await refresh()
+      const libraryUpdateWasActive = activeJobNames.split('|').includes('configs')
+      const libraryUpdateIsActive = jobsData.active.some((job) => job.job === 'configs')
+      if (libraryUpdateWasActive && !libraryUpdateIsActive) await refresh()
+      if (activeJobNames && !jobsData.active.length) await refresh()
     }
     const timer = window.setInterval(() => {
       void pollJobOutput().catch((caught: unknown) => {
@@ -276,7 +308,7 @@ export function App() {
       })
     }, 1000)
     return () => window.clearInterval(timer)
-  }, [applyJobsSnapshot, busyAction, jobs?.active.length, refresh, section, token])
+  }, [activeJobNames, applyJobsSnapshot, busyAction, refresh, section, token])
 
   useEffect(() => {
     const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
@@ -468,7 +500,7 @@ export function App() {
     void loadEpisodeHistory({ id: season.id, kind: 'season' })
   }
 
-  const setWatched = async (owner: { id: number; kind: 'season' | 'movie' }, episodes: number[], watched: boolean) => {
+  const setWatched = async (owner: { id: number; kind: 'season' | 'movie' }, episodes: number[], watched: boolean, reloadHistory = true) => {
     if (!episodes.length) return
     const headers = new Headers({ 'Content-Type': 'application/json' })
     if (token) headers.set('Authorization', `Bearer ${token}`)
@@ -479,7 +511,11 @@ export function App() {
         body: JSON.stringify({ kind: owner.kind, episodes, watched }),
       })
       if (!response.ok) throw new Error(response.status === 401 ? 'The API token was rejected.' : 'Could not save watched status.')
-      await Promise.all([refresh(), loadEpisodeHistory(owner)])
+      await Promise.all([
+        refresh(),
+        ...(section === 'news' ? [refreshNews()] : []),
+        ...(reloadHistory ? [loadEpisodeHistory(owner)] : []),
+      ])
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : 'Could not save watched status.')
     }
@@ -505,10 +541,6 @@ export function App() {
     } finally {
       setBusyAction(null)
     }
-  }
-
-  const enableLibraryEntry = async (entry: LibraryEntry) => {
-    await setLibraryEntryEnabled(entry, true)
   }
 
   const removeLibrarySeason = async (entry: LibraryEntry) => {
@@ -760,13 +792,14 @@ export function App() {
   }
 
   const handleSectionChange = (value: string) => {
-    if (value === 'home' || value === 'series' || value === 'movies' || value === 'library' || value === 'calendar' || value === 'activity' || value === 'download' || value === 'settings') {
+    if (value === 'home' || value === 'series' || value === 'movies' || value === 'library' || value === 'calendar' || value === 'activity' || value === 'download' || value === 'news' || value === 'settings') {
       const path = value === 'series' ? '/series'
         : value === 'movies' ? '/films'
           : value === 'settings' ? '/settings'
             : value === 'download' ? '/download'
-              : value === 'library' ? '/libray'
-                : '/'
+              : value === 'news' ? '/news'
+                : value === 'library' ? '/libray'
+                  : '/'
       window.history.pushState({}, '', path)
       setSection(value)
       setSelectedSeriesId(null)
@@ -796,12 +829,12 @@ export function App() {
             <TabsTrigger value="calendar">Calendar</TabsTrigger>
             <TabsTrigger value="activity">Activity</TabsTrigger>
             <TabsTrigger value="download"><ArrowDownToLine data-icon="inline-start" size={15} /> Downloads</TabsTrigger>
+            <TabsTrigger value="news"><Newspaper data-icon="inline-start" size={15} /> News</TabsTrigger>
             <TabsTrigger value="settings"><Settings2 data-icon="inline-start" size={15} /> Settings</TabsTrigger>
           </TabsList>
         </Tabs>
         <div className="nav-tools">
           <label className="nav-search"><Search size={16} /><Input aria-label="Search your library" placeholder="Search titles" value={search} onChange={(event) => setSearch(event.target.value)} /></label>
-          <label className="token-field"><span>API token</span><Input aria-label="API token" type="password" autoComplete="off" placeholder="Optional" value={token} onChange={(event) => { setToken(event.target.value); setError(null) }} /></label>
           <DropdownMenu open={layoutMenuOpen} onOpenChange={setLayoutMenuOpen}>
             <DropdownMenuTrigger render={<Button variant="ghost" size="icon" aria-label="Open settings menu"><Settings2 /></Button>} />
             <DropdownMenuContent align="end" className="layout-menu w-64">
@@ -866,8 +899,17 @@ export function App() {
               onSetWatched={(watched) => void setWatched({ id: selectedMovie.id, kind: 'movie' }, [0], watched)}
               onRedownload={() => void redownload({ id: selectedMovie.id, kind: 'movie' })}
                /> : <LibraryHome section="movies" series={series} movies={movies} spotlight={spotlight} search={search} layout={settings?.library_layout ?? 'stremio'} onOpenSeries={openSeries} onOpenMovie={openMovie} onOpenSpotlight={openSpotlight} onRefreshSpotlight={() => void runJob('calendar-refresh')} />
-                : section === 'download' ? <DownloadPage entries={library?.entries ?? []} events={events} jobOutput={jobOutput} running={Boolean(jobs?.active.some((job) => job.job === 'download' || job.job === 'download-quick' || job.job === 'configs'))} downloadRunning={Boolean(jobs?.active.some((job) => job.job === 'download' || job.job === 'download-quick'))} stopping={Boolean(jobs?.active.some((job) => (job.job === 'download' || job.job === 'download-quick') && job.status === 'stopping'))} onStopDownloads={() => void stopDownloads()} busy={busyAction !== null} downloadThreads={settings?.download_threads ?? 2} onDownloadThreadsChange={updateDownloadThreads} activeWorkers={controls?.threads ?? null} onActiveWorkersChange={(threads) => void updateControls({ threads })} onStart={(job) => void runJob(job)} onEnable={(entry) => void enableLibraryEntry(entry)} />
-               : section === 'calendar' ? <CalendarPage
+            : section === 'download' ? <DownloadPage entries={library?.entries ?? []} events={events} jobOutput={jobOutput} running={Boolean(jobs?.active.some((job) => job.job === 'download' || job.job === 'download-quick'))} updating={Boolean(jobs?.active.some((job) => job.job === 'configs'))} downloadRunning={Boolean(jobs?.active.some((job) => job.job === 'download' || job.job === 'download-quick'))} stopping={Boolean(jobs?.active.some((job) => (job.job === 'download' || job.job === 'download-quick') && job.status === 'stopping'))} onStopDownloads={() => void stopDownloads()} busy={busyAction !== null} downloadThreads={settings?.download_threads ?? 2} onDownloadThreadsChange={updateDownloadThreads} activeWorkers={controls?.threads ?? null} onActiveWorkersChange={(threads) => void updateControls({ threads })} onStart={(job) => void runJob(job)} />
+                : section === 'news' ? <NewsPage
+                  items={newsItems}
+                  loading={newsLoading}
+                  error={newsError}
+                  busyKey={busyAction}
+                  onMarkWatched={(group) => {
+                    setBusyAction(group.key)
+                    void setWatched({ id: group.owner_id, kind: group.kind }, group.episodes, true, false).finally(() => setBusyAction(null))
+                  }}
+                /> : section === 'calendar' ? <CalendarPage
                 month={calendarMonth}
                 selectedDate={calendarDate}
                 data={calendar}

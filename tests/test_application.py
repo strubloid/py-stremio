@@ -542,6 +542,49 @@ def test_download_folders_lists_series_overview_instead_of_each_season(tmp_path,
     assert "Poppas House S02" not in output
 
 
+def test_download_folders_does_not_process_watched_seasons(tmp_path, monkeypatch):
+    from py_stremio.services.download import DownloadService
+
+    season_folder = tmp_path / "series" / "House Of The Dragon" / "s03"
+    season_folder.mkdir(parents=True)
+    test_settings = SimpleNamespace(
+        ROOT_FOLDER=tmp_path,
+        DRY_RUN=True,
+        INTERNET_SPEED_LIMIT=100,
+        INTERNET_MAX_SPEED_MBPS=100,
+    )
+    monkeypatch.setattr("py_stremio.services.download.settings", test_settings)
+    monkeypatch.setattr("py_stremio.storage.db.get_db_path", lambda: tmp_path / "catalog.sqlite")
+    (tmp_path / "catalog.sqlite").touch()
+    monkeypatch.setattr(
+        "py_stremio.storage.db.fetchall",
+        lambda query, params=(): [{"rel_path": "series/House Of The Dragon/s03"}] if "watched=1" in query else [],
+    )
+    monkeypatch.setattr("py_stremio.services.download.resolve_max_speed_mbps", lambda default_mbps: default_mbps)
+    monkeypatch.setattr("py_stremio.services.download.build_limiter", lambda *args, **kwargs: None)
+    monkeypatch.setattr("py_stremio.services.download.create_download_ui", lambda *args, **kwargs: SimpleNamespace(
+        workers_ref=[1], on_4k_toggle=lambda callback: None, progress=lambda event: None,
+        print=lambda *args, **kwargs: None, start=lambda: None, stop=lambda: None,
+    ))
+    processed = []
+    monkeypatch.setattr(
+        DownloadService,
+        "_run_processor",
+        lambda self, folder, **kwargs: processed.append(folder) or {"downloaded": 0, "failed": 0},
+    )
+    monkeypatch.setattr("py_stremio.services.download.print_and_send_report", lambda report: None)
+
+    service = DownloadService()
+    service.scanner.root = tmp_path
+    service.run(
+        [ScannedFolder(season_folder, FolderType.SERIES, season_folder.parent, 3)],
+        max_workers=1,
+        terminal_output=False,
+    )
+
+    assert processed == []
+
+
 def test_download_folders_series_overview_shows_partial_download_percentage(tmp_path, monkeypatch, capsys):
     series_root = tmp_path / "series"
     season_folder = series_root / "Doctor Who (2023)" / "s01"

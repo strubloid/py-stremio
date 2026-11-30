@@ -22,10 +22,54 @@ def test_page_routes_serve_dashboard_for_series_films_and_settings(monkeypatch):
     monkeypatch.setattr(api, "dashboard", lambda: PlainTextResponse("dashboard shell"))
 
     with TestClient(app) as client:
-        for path in ("/series", "/films", "/settings"):
+        for path in ("/series", "/films", "/settings", "/news"):
             response = client.get(path)
             assert response.status_code == 200
             assert response.text == "dashboard shell"
+
+
+def test_news_lists_unwatched_downloads_until_they_are_marked_watched(tmp_path, monkeypatch):
+    monkeypatch.setenv("PY_STREMIO_DB", str(tmp_path / "news.sqlite"))
+    monkeypatch.setenv("PY_STREMIO_API_TOKEN", "test-token")
+    monkeypatch.setattr("py_stremio.storage.compat._storage_backend", "sqlite")
+    close_connection()
+
+    with TestClient(app) as client:
+        series_id = get_or_create_series("Example Show", "series/Example Show")
+        season_id = get_or_create_season(
+            series_id,
+            1,
+            "series/Example Show/s01",
+            {"episode_count": 3, "available_episodes": [1, 2, 3]},
+        )
+        movie_id = get_or_create_movie("Example Film", "movies/Example Film")
+        upsert_files("season", season_id, [
+            {"rel_path": "series/Example Show/s01/Example.Show.S01E01.mkv", "episode": 1, "mtime_ns": 1736942400000000000},
+            {"rel_path": "series/Example Show/s01/Example.Show.S01E02.mkv", "episode": 2, "mtime_ns": 1737028800000000000},
+            {"rel_path": "series/Example Show/s01/Example.Show.S01E03.mkv", "episode": 3, "mtime_ns": 1704067200000000000},
+        ])
+        upsert_files("movie", movie_id, [
+            {"rel_path": "movies/Example Film/Example.Film.mkv", "episode": None, "mtime_ns": 1737115200000000000},
+        ])
+        headers = {"Authorization": "Bearer test-token"}
+
+        response = client.get("/api/news", headers=headers)
+        assert response.status_code == 200
+        assert [(item["kind"], item["episode"]) for item in response.json()["items"]] == [
+            ("movie", 0), ("season", 2), ("season", 1), ("season", 3),
+        ]
+
+        watched = client.put(
+            f"/api/episodes/{season_id}/watch",
+            headers=headers,
+            json={"kind": "season", "episodes": [1], "watched": True},
+        )
+        assert watched.status_code == 200
+        response = client.get("/api/news", headers=headers)
+        assert [(item["kind"], item["episode"]) for item in response.json()["items"]] == [
+            ("movie", 0), ("season", 2), ("season", 3),
+        ]
+    close_connection()
 
 
 def test_dashboard_groups_season_and_persists_episode_watch_state(tmp_path, monkeypatch):
@@ -230,6 +274,53 @@ def test_watched_missing_season_is_suppressed_until_explicitly_added(tmp_path, m
             assert (existing_season.parent / "s12").is_dir()
     finally:
         close_connection()
+
+
+def test_watched_season_exclusion_survives_series_path_capitalization_difference(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from py_stremio.components.library.library_scanner import Scanner
+    from py_stremio.services.scanner import ScanService
+
+    root = tmp_path / "media"
+    series_path = root / "series" / "House of the Dragon"
+    (series_path / "s01").mkdir(parents=True)
+    test_settings = SimpleNamespace(
+        ROOT_FOLDER=root,
+        SERIES_FOLDER=root / "series",
+        MOVIES_FOLDER=root / "movies",
+    )
+    monkeypatch.setattr("py_stremio.components.configs.app_settings.settings", test_settings)
+    monkeypatch.setattr("py_stremio.components.library.library_scanner.settings", test_settings)
+    monkeypatch.setattr("py_stremio.services.scanner.settings", test_settings)
+    monkeypatch.setenv("PY_STREMIO_DB", str(tmp_path / "watched-capitalization.sqlite"))
+    monkeypatch.setattr("py_stremio.storage.compat._storage_backend", "sqlite")
+    close_connection()
+    init_db()
+
+    series_id = get_or_create_series("House of the Dragon", "series/House of The Dragon", "tt11198330")
+    season_id = get_or_create_season(
+        series_id,
+        3,
+        "series/House of The Dragon/s03",
+        {"enabled": False},
+    )
+    with transaction() as conn:
+        conn.execute("UPDATE seasons SET watched=1 WHERE id=?", (season_id,))
+
+    monkeypatch.setattr(ScanService, "_current_year", lambda self: 2026)
+    monkeypatch.setattr(
+        "py_stremio.components.stremio.stremio_metadata.get_current_year_series_seasons",
+        lambda _title, _year: [{
+            "season": 3,
+            "episode_count": 8,
+        }],
+    )
+
+    scanner = Scanner()
+    service = ScanService()
+    assert service._create_current_year_season_folders(scanner) == []
+    assert not (series_path / "s03").exists()
+    close_connection()
 
 
 def test_library_queues_background_artwork_refresh_for_missing_poster(tmp_path, monkeypatch):

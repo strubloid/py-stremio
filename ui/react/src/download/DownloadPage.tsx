@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { AlertCircle, ArrowDownToLine, Check, Circle, HardDrive, LoaderCircle, Play, Plus, Search, Square, Wifi, X, Minus } from 'lucide-react'
+import { Activity, AlertCircle, ArrowDownToLine, Check, ChevronDown, ChevronUp, Circle, HardDrive, LoaderCircle, Play, Plus, Search, Square, Wifi, X, Minus } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Drawer, DrawerClose, DrawerContent, DrawerDescription, DrawerHeader, DrawerTitle } from '@/components/ui/drawer'
@@ -42,14 +42,14 @@ type DownloadPageProps = {
   onDownloadThreadsChange: (threads: number) => Promise<boolean>
   activeWorkers: number | null
   onActiveWorkersChange: (threads: number) => void
-  onStart: (job: 'configs' | 'download' | 'download-quick') => void
+  onStart: (job: 'configs' | 'download-quick') => void
+  updating: boolean
   downloadRunning: boolean
   stopping: boolean
   onStopDownloads: () => void
-  onEnable: (entry: LibraryEntry) => void
 }
 
-export function DownloadPage({ entries, events, jobOutput, running, busy, downloadThreads, onDownloadThreadsChange, activeWorkers, onActiveWorkersChange, downloadRunning, stopping, onStopDownloads, onStart, onEnable }: DownloadPageProps) {
+export function DownloadPage({ entries, events, jobOutput, running, busy, downloadThreads, onDownloadThreadsChange, activeWorkers, onActiveWorkersChange, updating, downloadRunning, stopping, onStopDownloads, onStart }: DownloadPageProps) {
   const [selectedId, setSelectedId] = useState<number | null>(null)
   const [filter, setFilter] = useState('')
   const [activeTab, setActiveTab] = useState<'queue' | 'completed'>('queue')
@@ -58,14 +58,15 @@ export function DownloadPage({ entries, events, jobOutput, running, busy, downlo
   const [savingThreads, setSavingThreads] = useState(false)
   const logViewport = useRef<HTMLDivElement>(null)
   const availableEntries = entries.filter((entry) => entry.enabled)
-  const queue = availableEntries.filter((entry) => entry.missing > 0)
+  const queue = availableEntries.filter((entry) => entry.missing > 0
+    && !(entry.kind === 'season' && entry.season_watched))
     .filter((entry) => entry.title.toLowerCase().includes(filter.toLowerCase()))
   const completed = availableEntries.filter((entry) => entry.missing === 0)
   const selected = queue.find((entry) => entry.id === selectedId) ?? queue[0]
   const current = events.filter((event) => event.type !== 'episode_done')
     .toSorted((left, right) => (right.updated_at ?? '').localeCompare(left.updated_at ?? ''))[0] ?? events.at(-1)
   const activeTransfers = events.filter((event) => event.type !== 'episode_done')
-  const working = running || busy
+  const working = running || updating || busy
   const metadataRows = new Map<string, LibraryMetadataRow>()
   for (const line of jobOutput) {
     if (line.item) metadataRows.set(`${line.item.title}\0${line.item.season}`, line.item)
@@ -86,9 +87,6 @@ export function DownloadPage({ entries, events, jobOutput, running, busy, downlo
     && !line.message.startsWith('✗ Failed:'))
   const totalSpeed = activeTransfers.reduce((sum, event) => sum + (event.rate_bps ?? 0), 0)
   const threadCount = running && activeWorkers !== null ? activeWorkers : downloadThreads
-  const progress = current?.bytes_total && current.bytes_total > 0
-    ? Math.min(100, Math.round((current.downloaded ?? 0) / current.bytes_total * 100))
-    : 0
   const formatBytes = (bytes: number) => bytes >= 1024 ** 3
     ? `${(bytes / 1024 ** 3).toFixed(1)} GB`
     : bytes >= 1024 ** 2 ? `${(bytes / 1024 ** 2).toFixed(1)} MB` : `${Math.round(bytes / 1024)} KB`
@@ -112,9 +110,9 @@ export function DownloadPage({ entries, events, jobOutput, running, busy, downlo
     if (logViewport.current) logViewport.current.scrollTop = logViewport.current.scrollHeight
   }, [jobOutput])
 
-  const startJob = (job: 'configs' | 'download' | 'download-quick') => {
+  const startJob = (job: 'configs' | 'download-quick') => {
     setLogDismissed(false)
-    setLogOpen(true)
+    if (job !== 'configs') setLogOpen(true)
     onStart(job)
   }
 
@@ -128,13 +126,13 @@ export function DownloadPage({ entries, events, jobOutput, running, busy, downlo
     <header className="download-heading">
       <div><p className="download-eyebrow"><ArrowDownToLine size={14} /> DOWNLOAD MANAGER</p><h1>Your library, ready to download.</h1><p>The library is the source of truth for missing episodes and movies.</p></div>
       <div className="download-actions">
-        <Button variant="outline" onClick={() => startJob('configs')} disabled={busy || running}>Update library</Button>
-        <Button variant="outline" onClick={() => startJob('download-quick')} disabled={busy || running}><Play data-icon="inline-start" size={15} /> Download only</Button>
-        <Button className="download-start" onClick={() => startJob('download')} disabled={busy || running}><Play data-icon="inline-start" size={15} />{running ? 'Downloads running' : busy ? 'Starting…' : 'Update & download'}</Button>
+        <Button variant="outline" onClick={() => startJob('configs')} disabled={busy || updating}><ArrowDownToLine data-icon="inline-start" size={15} />{updating ? 'Updating library…' : 'Update library'}</Button>
+        <Button variant="outline" onClick={() => { setLogDismissed(false); setLogOpen(true) }}><Activity data-icon="inline-start" size={15} />View activity</Button>
+        <Button className="download-start" onClick={() => startJob('download-quick')} disabled={busy || running}><Play data-icon="inline-start" size={15} />{running ? 'Downloads running' : busy ? 'Starting…' : 'Download'}</Button>
         {downloadRunning && <Button variant="destructive" onClick={onStopDownloads} disabled={stopping}><Square data-icon="inline-start" size={14} />{stopping ? 'Stopping…' : 'Stop downloads'}</Button>}
       </div>
     </header>
-    <div className="download-summary"><div><span className="download-summary-icon is-live"><Wifi size={16} /></span><span><strong>{running ? 'Job running in background' : 'Ready when you are'}</strong><small>{current?.message ?? 'This job keeps running if you leave this page.'}</small></span></div><div><strong>{queue.length}</strong><span>missing library items</span></div><div><strong>{(totalSpeed / 1_000_000).toFixed(1)}<small> MB/s</small></strong><span>live speed</span></div><div><strong>{queue.reduce((sum, item) => sum + item.missing, 0)}</strong><span>episodes left</span></div><div className="download-thread-control"><span><strong>Simultaneous downloads</strong><small>{running ? 'Applies to this session' : 'Default for new jobs'}</small></span><div><Button variant="outline" size="icon-sm" aria-label="Decrease simultaneous downloads" disabled={threadCount <= 1 || (running ? activeWorkers === null : savingThreads)} onClick={() => running ? onActiveWorkersChange(Math.max(1, threadCount - 1)) : void changeThreads(Math.max(1, threadCount - 1))}><Minus /></Button><strong>{threadCount}</strong><Button variant="outline" size="icon-sm" aria-label="Increase simultaneous downloads" disabled={threadCount >= 16 || (running ? activeWorkers === null : savingThreads)} onClick={() => running ? onActiveWorkersChange(Math.min(16, threadCount + 1)) : void changeThreads(Math.min(16, threadCount + 1))}><Plus /></Button></div></div></div>
+      <div className="download-summary"><div><span className="download-summary-icon is-live"><Wifi size={16} /></span><span><strong>{running ? 'Downloads running in background' : updating ? 'Library update running' : 'Ready when you are'}</strong><small>{current?.message ?? (updating ? 'The library list refreshes as the update completes.' : 'Downloads keep running if you leave this page.')}</small></span></div><div><strong>{queue.length}</strong><span>missing library items</span></div><div><strong>{(totalSpeed / 1_000_000).toFixed(1)}<small> MB/s</small></strong><span>live speed</span></div><div><strong>{queue.reduce((sum, item) => sum + item.missing, 0)}</strong><span>episodes left</span></div><div className="download-thread-control"><span><strong>Simultaneous downloads</strong><small>{running ? 'Applies to this session' : 'Default for new jobs'}</small></span><div><Button variant="outline" size="icon-sm" aria-label="Decrease simultaneous downloads" disabled={threadCount <= 1 || (running ? activeWorkers === null : savingThreads)} onClick={() => running ? onActiveWorkersChange(Math.max(1, threadCount - 1)) : void changeThreads(Math.max(1, threadCount - 1))}><Minus /></Button><strong>{threadCount}</strong><Button variant="outline" size="icon-sm" aria-label="Increase simultaneous downloads" disabled={threadCount >= 16 || (running ? activeWorkers === null : savingThreads)} onClick={() => running ? onActiveWorkersChange(Math.min(16, threadCount + 1)) : void changeThreads(Math.min(16, threadCount + 1))}><Plus /></Button></div></div></div>
     <div className="download-layout">
       <aside className="download-queue-panel">
         <div className="download-panel-heading"><div><h2>Library queue</h2><Badge variant="outline">{queue.length}</Badge></div></div>
@@ -146,17 +144,24 @@ export function DownloadPage({ entries, events, jobOutput, running, busy, downlo
         <div className="queue-footer"><HardDrive size={15} /><span>Library storage</span><strong>{entries.reduce((sum, entry) => sum + entry.downloaded, 0)} files</strong></div>
       </aside>
       <div className="download-detail-column">
-        <section className="download-current-panel">
-          <div className="download-panel-heading"><div><div className="download-live-label"><i /> {running ? 'CURRENT JOB' : 'DOWNLOAD STATUS'}</div><h2>{current?.title ?? (selected ? selected.title : 'Nothing in the queue')}</h2><p>{current?.message ?? (selected ? `${selected.kind === 'movie' ? 'Movie' : `Season ${selected.season ?? 1}`} · ${selected.missing} episodes waiting` : 'Update your library or start a download job.')}</p></div>{selected && !selected.enabled && <Button variant="outline" size="sm" onClick={() => onEnable(selected)} disabled={busy}>Enable downloads</Button>}</div>
-          <div className="download-progress-track"><i style={{ width: `${progress}%` }} /></div><div className="download-transfer-stats"><span><strong>{progress}%</strong> complete</span><span><strong>{current?.rate_bps ? `${(current.rate_bps / 1_000_000).toFixed(1)} MB/s` : '—'}</strong> speed</span><span><strong>{current?.bytes_total ? formatBytes(current.bytes_total) : '—'}</strong> total size</span><span><strong>{current?.downloaded ? formatBytes(current.downloaded) : '—'}</strong> received</span></div>
-        </section>
-        <section className="download-sources-panel"><div className="download-sources-heading"><div><p className="download-eyebrow"><ArrowDownToLine size={14} /> RUN MODES</p><h2>Start like the terminal</h2><p>Each action runs in the API background, independent of this page.</p></div></div>
-          <div className="download-run-modes">
-            <article className="download-run-mode"><span className="source-main"><span className="source-title"><strong>0 · Download only</strong><Badge variant="outline">Fast</Badge></span><small>Scan the existing library folders and download missing items without refreshing metadata.</small></span><Button variant="outline" onClick={() => startJob('download-quick')} disabled={busy || running}>Start</Button></article>
-            <article className="download-run-mode"><span className="source-main"><span className="source-title"><strong>1 · Update & download</strong><Badge>Recommended</Badge></span><small>Refresh the library and metadata first, then download enabled missing items.</small></span><Button onClick={() => startJob('download')} disabled={busy || running}>Start</Button></article>
-            <article className="download-run-mode"><span className="source-main"><span className="source-title"><strong>2 · Update library</strong></span><small>Scan folders and refresh metadata without starting downloads.</small></span><Button variant="outline" onClick={() => startJob('configs')} disabled={busy || running}>Run</Button></article>
-          </div>
-          <div className="source-note">Jobs continue on the server if you navigate away. Progress and job status return when you come back.</div>
+        <section className="download-sources-panel download-items-panel">
+          <div className="download-sources-heading"><div><p className="download-eyebrow"><ArrowDownToLine size={14} /> DOWNLOADS</p><h2>{running ? 'Downloading your library' : 'Ready to download'}</h2><p>{running ? 'Live progress for each item. Expand an item for transfer details.' : 'Start a download to see item-by-item progress here.'}</p></div></div>
+          <div className="download-items-list">{(activeTab === 'queue' ? queue : completed).map((item) => {
+            const itemEvents = events.filter((event) => event.title === item.title)
+            const latest = itemEvents.at(-1)
+            const itemProgress = latest?.bytes_total && latest.bytes_total > 0
+              ? Math.min(100, Math.round((latest.downloaded ?? 0) / latest.bytes_total * 100))
+              : latest?.type === 'episode_done' && latest.success ? 100 : 0
+            const episode = latest?.season != null && latest.episode != null
+              ? `S${String(latest.season).padStart(2, '0')}E${String(latest.episode).padStart(2, '0')}`
+              : item.kind === 'movie' ? 'Movie' : `${item.missing} episodes remaining`
+            return <article className="download-item-card" key={`${item.kind}-${item.id}`}>
+              <div className="download-item-copy"><span className={`download-queue-status ${latest && latest.type !== 'episode_done' ? 'is-active' : ''}`}>{latest && latest.type !== 'episode_done' ? <ArrowDownToLine size={14} /> : activeTab === 'completed' ? <Check size={14} /> : <Circle size={9} />}</span><div><strong>{item.title}</strong><small>{episode}{latest ? ` · ${transferStatus(latest)}` : ''}</small></div></div>
+              <div className="download-item-progress"><Progress value={itemProgress} aria-label={`${item.title} progress`} /><span>{latest ? `${itemProgress}%` : activeTab === 'completed' ? 'Complete' : `${item.downloaded}/${item.total}`}</span></div>
+              <Button variant="outline" size="sm" onClick={() => { setSelectedId(item.id); setLogDismissed(false); setLogOpen(true) }} aria-label={`Expand ${item.title} download details`}>{logOpen && selected?.id === item.id ? <ChevronUp data-icon="inline-start" /> : <ChevronDown data-icon="inline-start" />}Details</Button>
+            </article>
+          })}{(activeTab === 'queue' ? queue : completed).length === 0 && <p className="download-queue-empty">{activeTab === 'queue' ? updating ? 'Updating the library…' : 'No missing items in the library.' : 'No fully downloaded items yet.'}</p>}</div>
+          <div className="source-note">Library updates and downloads run independently. Downloads can be stopped while an update continues.</div>
         </section>
       </div>
     </div>

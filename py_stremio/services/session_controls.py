@@ -11,7 +11,7 @@ _active_ui = None
 def register_download_ui(ui) -> None:
     global _active_ui
     with _lock:
-        _active_ui = ui
+        _active_ui = ui if callable(getattr(ui, "apply_controls", None)) else None
 
 
 def unregister_download_ui(ui) -> None:
@@ -23,6 +23,7 @@ def unregister_download_ui(ui) -> None:
 
 def apply_session_controls(**controls) -> dict | None:
     with _lock:
-        if _active_ui is None:
+        apply_controls = getattr(_active_ui, "apply_controls", None)
+        if not callable(apply_controls):
             return None
-        return _active_ui.apply_controls(**controls)
+        return apply_controls(**controls)

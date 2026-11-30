@@ -231,6 +231,54 @@ def library(authorization: str | None = Header(default=None)) -> dict:
     }
 
 
+@app.get("/api/news")
+def download_news(authorization: str | None = Header(default=None)) -> dict:
+    _authorize(authorization)
+    from py_stremio.storage.db import fetchall
+
+    items = fetchall(
+        """WITH downloaded_files AS (
+               SELECT owner_kind, owner_id, episode, MAX(mtime_ns) AS mtime_ns
+               FROM files WHERE is_part=0 GROUP BY owner_kind, owner_id, episode
+           ), successful_downloads AS (
+               SELECT owner_kind, owner_id, episode, MAX(completed_at) AS completed_at
+               FROM attempts WHERE success=1 AND completed_at IS NOT NULL
+               GROUP BY owner_kind, owner_id, episode
+           )
+           SELECT 'season' AS kind, seasons.id AS owner_id, series.title,
+                  seasons.season, downloaded_files.episode,
+                  COALESCE(successful_downloads.completed_at,
+                           strftime('%Y-%m-%dT%H:%M:%fZ', downloaded_files.mtime_ns / 1000000000.0, 'unixepoch')) AS downloaded_at,
+                  CASE WHEN seasons.poster_url IS NOT NULL OR series.poster_url IS NOT NULL
+                       THEN '/api/artwork/season/' || seasons.id ELSE NULL END AS poster_url
+           FROM downloaded_files
+           JOIN seasons ON downloaded_files.owner_kind='season' AND seasons.id=downloaded_files.owner_id
+           JOIN series ON series.id=seasons.series_id
+           LEFT JOIN successful_downloads ON successful_downloads.owner_kind='season'
+                AND successful_downloads.owner_id=seasons.id AND successful_downloads.episode=downloaded_files.episode
+           LEFT JOIN episode_watch_state ON episode_watch_state.owner_kind='season'
+                AND episode_watch_state.owner_id=seasons.id AND episode_watch_state.episode=downloaded_files.episode
+           WHERE downloaded_files.episode IS NOT NULL AND seasons.watched=0
+                AND COALESCE(episode_watch_state.watched, 0)=0
+           UNION ALL
+           SELECT 'movie' AS kind, movies.id AS owner_id, movies.title,
+                  NULL AS season, 0 AS episode,
+                  COALESCE(successful_downloads.completed_at,
+                           strftime('%Y-%m-%dT%H:%M:%fZ', downloaded_files.mtime_ns / 1000000000.0, 'unixepoch')) AS downloaded_at,
+                  CASE WHEN movies.poster_url IS NOT NULL
+                       THEN '/api/artwork/movie/' || movies.id ELSE NULL END AS poster_url
+           FROM downloaded_files
+           JOIN movies ON downloaded_files.owner_kind='movie' AND movies.id=downloaded_files.owner_id
+           LEFT JOIN successful_downloads ON successful_downloads.owner_kind='movie'
+                AND successful_downloads.owner_id=movies.id AND successful_downloads.episode IS NULL
+           LEFT JOIN episode_watch_state ON episode_watch_state.owner_kind='movie'
+                AND episode_watch_state.owner_id=movies.id AND episode_watch_state.episode=0
+           WHERE COALESCE(episode_watch_state.watched, 0)=0
+           ORDER BY downloaded_at DESC, title"""
+    )
+    return {"items": [dict(item) for item in items]}
+
+
 @app.put("/api/library/{kind}/{item_id}/enabled")
 def set_library_item_enabled(
     kind: Literal["season", "movie"],
@@ -1224,6 +1272,8 @@ def dashboard() -> FileResponse:
 @app.get("/films", include_in_schema=False)
 @app.get("/movies", include_in_schema=False)
 @app.get("/settings", include_in_schema=False)
+@app.get("/download", include_in_schema=False)
+@app.get("/news", include_in_schema=False)
 def library_dashboard() -> FileResponse:
     return dashboard()
 

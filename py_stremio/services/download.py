@@ -101,6 +101,27 @@ class DownloadService:
         if folders is None:
             self.scanner.ensure_folders()
             folders = self.scanner.scan()
+        from py_stremio.storage.db import fetchall, get_db_path, init_db
+
+        if get_db_path().is_file():
+            init_db()
+            watched_seasons = {
+                row["rel_path"].casefold()
+                for row in fetchall("SELECT rel_path FROM seasons WHERE watched=1")
+            }
+
+            def is_watched_season(folder: ScannedFolder) -> bool:
+                if folder.folder_type != FolderType.SERIES:
+                    return False
+                try:
+                    rel_path = folder.path.relative_to(self.scanner.root).as_posix()
+                except ValueError:
+                    return False
+                return rel_path.casefold() in watched_seasons
+
+            folders = [
+                folder for folder in folders if not is_watched_season(folder)
+            ]
         folders = self._dedupe_duplicate_series_seasons(folders)
 
         if speed_percent is None:

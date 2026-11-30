@@ -118,10 +118,12 @@ class ScanService:
         if get_db_path().is_file():
             init_db()
             for row in fetchall(
-                """SELECT series.rel_path, seasons.season FROM seasons
+                """SELECT series.rel_path, series.imdb_id, seasons.season FROM seasons
                    JOIN series ON series.id=seasons.series_id WHERE seasons.enabled=0"""
             ):
-                excluded_seasons_by_series.setdefault(row["rel_path"], set()).add(row["season"])
+                excluded_seasons_by_series.setdefault(row["rel_path"].casefold(), set()).add(row["season"])
+                if row["imdb_id"]:
+                    excluded_seasons_by_series.setdefault(row["imdb_id"], set()).add(row["season"])
 
         for series_path in scanner.series_root.iterdir():
             if not series_path.is_dir():
@@ -130,8 +132,7 @@ class ScanService:
                 progress_callback(f"Checking new seasons: {series_path.name}")
             existing = self._existing_series_seasons(series_path)
             latest_existing = max(existing) if existing else 0
-            series_rel_path = str(series_path.relative_to(settings.ROOT_FOLDER))
-            excluded_seasons = excluded_seasons_by_series.get(series_rel_path, set())
+            series_rel_path = str(series_path.relative_to(scanner.root))
             season_infos = get_current_year_series_seasons(series_path.name, year)
             if progress_callback:
                 progress_callback(f"Checked new seasons: {series_path.name}")
@@ -139,6 +140,10 @@ class ScanService:
                 season = int(season_info.get("season") or 0)
                 if season <= latest_existing or season in existing:
                     continue
+                excluded_seasons = excluded_seasons_by_series.get(series_rel_path.casefold(), set())
+                imdb_id = season_info.get("imdb_id")
+                if imdb_id:
+                    excluded_seasons = excluded_seasons | excluded_seasons_by_series.get(imdb_id, set())
                 if season in excluded_seasons:
                     if progress_callback:
                         progress_callback(f"Skipping excluded season: {series_path.name} S{season:02d}")
