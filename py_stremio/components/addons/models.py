@@ -15,5 +15,6 @@ class StreamInfo:
     sources: list[str] | None = None
     seeders: int | None = None
     imdb_id: str | None = None
+    audio_tracks: list[dict] | None = field(default=None, repr=False)
     subtitle_tracks: list[dict] | None = field(default=None, repr=False)
     is_hls: bool = field(default=False, repr=False)

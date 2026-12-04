@@ -5,6 +5,8 @@ import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import { Checkbox } from '@/components/ui/checkbox'
 import type { LibraryLayout } from '@/library/types'
 
 export type SecretName = 'real_debrid' | 'premiumize' | 'alldebrid' | 'hdhub' | 'torrent_proxy'
@@ -13,6 +15,8 @@ export type SettingsValues = {
   download_threads: number
   internet_speed_limit: number
   preferred_languages: string[]
+  preferred_audio_language: string
+  preferred_subtitle_languages: string[]
   max_download_attempts: number
   configs_cache_hours: number
   library_layout: LibraryLayout
@@ -25,6 +29,8 @@ export type SettingsUpdate = {
   download_threads: number
   internet_speed_limit: number
   preferred_languages: string[]
+  preferred_audio_language: string
+  preferred_subtitle_languages: string[]
   max_download_attempts: number
   configs_cache_hours: number
   library_layout?: LibraryLayout
@@ -47,7 +53,9 @@ type Props = {
 export function SettingsPage({ settings, saving, savingLayout, onSave, onLayoutChange }: Props) {
   const [threads, setThreads] = useState(String(settings.download_threads))
   const [speed, setSpeed] = useState(String(settings.internet_speed_limit))
-  const [languages, setLanguages] = useState(settings.preferred_languages.join(', '))
+  const [audioLanguage, setAudioLanguage] = useState(settings.preferred_audio_language || 'english')
+  const [subtitleLanguages, setSubtitleLanguages] = useState(settings.preferred_subtitle_languages ?? ['english'])
+  const languageOptions = ['english', 'french', 'spanish', 'portuguese', 'german', 'italian', 'japanese', 'korean', 'chinese', 'russian', 'hindi', 'arabic', 'dutch', 'polish', 'turkish']
   const [attempts, setAttempts] = useState(String(settings.max_download_attempts))
   const [cacheHours, setCacheHours] = useState(String(settings.configs_cache_hours))
   const [layout, setLayout] = useState<LibraryLayout>(settings.library_layout)
@@ -66,7 +74,9 @@ export function SettingsPage({ settings, saving, savingLayout, onSave, onLayoutC
     const update: SettingsUpdate = {
       download_threads: Number(threads),
       internet_speed_limit: Number(speed),
-      preferred_languages: languages.split(',').map((value) => value.trim()).filter(Boolean),
+      preferred_languages: settings.preferred_languages,
+      preferred_audio_language: audioLanguage,
+      preferred_subtitle_languages: subtitleLanguages,
       max_download_attempts: Number(attempts),
       configs_cache_hours: Number(cacheHours),
       clear_secrets: clearSecrets,
@@ -88,7 +98,8 @@ export function SettingsPage({ settings, saving, savingLayout, onSave, onLayoutC
         <CardContent className="settings-fields">
           <label><span>Download threads</span><Input type="number" min="1" max="16" value={threads} onChange={(event) => setThreads(event.target.value)} /></label>
           <label><span>Speed limit (%)</span><Input type="number" min="1" max="100" value={speed} onChange={(event) => setSpeed(event.target.value)} /></label>
-          <label className="settings-field-wide"><span>Preferred languages</span><Input value={languages} placeholder="english, spanish" onChange={(event) => setLanguages(event.target.value)} /><small>Comma-separated language preferences for new series seasons.</small></label>
+          <label className="settings-field-wide"><span>Preferred audio language</span><Select value={audioLanguage} onValueChange={(value) => { if (value) setAudioLanguage(value) }}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent>{languageOptions.map((language) => <SelectItem key={language} value={language}>{language}</SelectItem>)}</SelectContent></Select><small>Used as the default audio language when searching for downloads.</small></label>
+          <div className="settings-field-wide"><span>Preferred subtitle languages</span><div className="settings-language-options">{languageOptions.map((language) => <label key={language}><Checkbox checked={subtitleLanguages.includes(language)} onCheckedChange={(checked) => setSubtitleLanguages((current) => checked ? [...current, language] : current.filter((item) => item !== language))} />{language}</label>)}</div><small>Subtitle languages are tried in order. Series-specific choices override these defaults.</small></div>
           <label><span>Maximum download attempts</span><Input type="number" min="0" max="50" value={attempts} onChange={(event) => setAttempts(event.target.value)} /></label>
           <label><span>Metadata refresh window (hours)</span><Input type="number" min="0" max="168" step="0.5" value={cacheHours} onChange={(event) => setCacheHours(event.target.value)} /></label>
           <div className="settings-field-wide layout-setting"><span>Library Layout {savingLayout && <small>Saving…</small>}</span><ToggleGroup multiple={false} disabled={savingLayout} value={[layout]} onValueChange={(values) => {

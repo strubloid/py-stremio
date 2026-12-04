@@ -1,10 +1,13 @@
-import { useState } from 'react'
-import { ArrowLeft, Check, Eye, EyeOff, RotateCcw } from 'lucide-react'
+import { useEffect, useState } from 'react'
+import { ArrowLeft, Check, Eye, EyeOff, RotateCcw, Trash2 } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Progress } from '@/components/ui/progress'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import { Checkbox } from '@/components/ui/checkbox'
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import type { EpisodeHistory, LibraryEntry, SeriesSummary } from './types'
 
 type Props = {
@@ -18,6 +21,8 @@ type Props = {
   onSelectSeason: (season: LibraryEntry) => void
   onSetWatched: (episodes: number[], watched: boolean) => void
   onRedownload: (season: LibraryEntry, episode: number) => void
+  onDeleteFile: (season: LibraryEntry, episode: number) => void
+  token?: string
 }
 
 export function SeriesDetail({
@@ -31,9 +36,29 @@ export function SeriesDetail({
   onSelectSeason,
   onSetWatched,
   onRedownload,
+  onDeleteFile,
+  token,
 }: Props) {
   const [episodeSearch, setEpisodeSearch] = useState('')
   const [selectedEpisodeNumber, setSelectedEpisodeNumber] = useState<number | null>(initialEpisode ?? null)
+  const [audioLanguage, setAudioLanguage] = useState('')
+  const [subtitleLanguages, setSubtitleLanguages] = useState<string[] | null>(null)
+  const [savingLanguagePreferences, setSavingLanguagePreferences] = useState(false)
+  const languageOptions = ['english', 'french', 'spanish', 'portuguese', 'german', 'italian', 'japanese', 'korean', 'chinese', 'russian', 'hindi', 'arabic', 'dutch', 'polish', 'turkish']
+  useEffect(() => {
+    const headers = token ? { Authorization: `Bearer ${token}` } : undefined
+    void fetch(`/api/library/series/${series.id}/preferences`, { headers }).then((response) => response.ok ? response.json() : null).then((value) => {
+      if (value) { setAudioLanguage(value.audio_language ?? ''); setSubtitleLanguages(value.subtitle_languages ?? null) }
+    }).catch(() => {})
+  }, [series.id, token])
+  const saveLanguagePreferences = async () => {
+    setSavingLanguagePreferences(true)
+    try {
+      const headers = new Headers({ 'Content-Type': 'application/json' })
+      if (token) headers.set('Authorization', `Bearer ${token}`)
+      await fetch(`/api/library/series/${series.id}/preferences`, { method: 'PUT', headers, body: JSON.stringify({ audio_language: audioLanguage || null, subtitle_languages: subtitleLanguages }) })
+    } finally { setSavingLanguagePreferences(false) }
+  }
   const orderedSeasons = [...series.seasons].sort((left, right) => (left.season ?? 0) - (right.season ?? 0))
   const episodeNumbers = selectedSeason?.episode_numbers ?? []
   const selectedEpisode = episodeNumbers.includes(selectedEpisodeNumber ?? -1)
@@ -77,6 +102,11 @@ export function SeriesDetail({
             <h1>{series.title}</h1>
             <p className="detail-stats">{series.downloaded} of {series.total} episodes downloaded <span>·</span> {series.missing} missing</p>
             <Progress className="series-progress" value={progress} aria-label={`${series.title} ${progress}% downloaded`} />
+            <div className="series-language-preferences">
+              <label><span>Audio language</span><Select value={audioLanguage || 'default'} onValueChange={(value) => setAudioLanguage(value === 'default' || !value ? '' : value)}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent><SelectItem value="default">Use global default</SelectItem>{languageOptions.map((language) => <SelectItem key={language} value={language}>{language}</SelectItem>)}</SelectContent></Select></label>
+              <div><span>Subtitle languages</span><Popover><PopoverTrigger render={<Button variant="outline" className="subtitle-language-trigger">{subtitleLanguages === null ? 'Use global defaults' : subtitleLanguages.length ? subtitleLanguages.join(', ') : 'No subtitles selected'}</Button>} /><PopoverContent align="start" className="subtitle-language-picker"><Button variant="ghost" size="sm" onClick={() => setSubtitleLanguages(null)}>Use global defaults</Button><div className="subtitle-language-options">{languageOptions.map((language) => <label key={language}><Checkbox checked={subtitleLanguages?.includes(language) ?? false} onCheckedChange={(checked) => setSubtitleLanguages((current) => checked ? [...(current ?? []), language] : (current ?? []).filter((item) => item !== language))} />{language}</label>)}</div></PopoverContent></Popover></div>
+              <Button size="sm" variant="outline" disabled={savingLanguagePreferences} onClick={() => void saveLanguagePreferences()}>{savingLanguagePreferences ? 'Saving…' : 'Save language preferences'}</Button>
+            </div>
           </div>
 
           <section className="selected-episode-card" aria-live="polite">
@@ -94,6 +124,7 @@ export function SeriesDetail({
                 <div className="selected-episode-actions">
                   <Button variant="outline" size="sm" disabled={selectedEpisode === null} onClick={() => onSetWatched([selectedEpisode], !activeWatched)}>{activeWatched ? <EyeOff data-icon="inline-start" size={14} /> : <Eye data-icon="inline-start" size={14} />}{activeWatched ? 'Mark unwatched' : 'Mark watched'}</Button>
                   <Button size="sm" disabled={busyEpisode === selectedEpisode} onClick={() => onRedownload(selectedSeason, selectedEpisode)}><RotateCcw data-icon="inline-start" size={14} />{busyEpisode === selectedEpisode ? 'Queued…' : activeFile ? 'Re-download' : 'Find a source'}</Button>
+                  {activeFile && <Button variant="destructive" size="sm" disabled={busyEpisode === selectedEpisode} onClick={() => onDeleteFile(selectedSeason, selectedEpisode)}><Trash2 data-icon="inline-start" size={14} />Delete file</Button>}
                 </div>
               </div>
             </> : <div className="selected-empty"><p className="detail-kicker">EPISODE DETAILS</p><h2>Choose a season and episode</h2><p>Files, source history, and watched controls will appear here.</p></div>}

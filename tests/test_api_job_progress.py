@@ -71,6 +71,7 @@ def test_dashboard_download_sends_progress_to_web_clients_without_terminal_ui(tm
     class Downloader:
         def run(self, **kwargs):
             assert kwargs["terminal_output"] is False
+            assert kwargs["folders"] is None
             event = {
                 "type": "bytes",
                 "title": "Below Deck",
@@ -111,6 +112,50 @@ def test_dashboard_download_sends_progress_to_web_clients_without_terminal_ui(tm
             messages = [line["message"] for line in completed["output"]]
             assert "Download report: 1 downloaded · 0 failed · 0 skipped" in messages
             assert "✓ Downloaded: Below Deck s13 · Below Deck_s13e06.mkv" in messages
+    finally:
+        close_connection()
+
+
+def test_quick_download_can_be_limited_to_one_library_item(tmp_path, monkeypatch):
+    from py_stremio.api import main as api
+    from py_stremio.components.configs.app_settings import settings
+
+    monkeypatch.setenv("PY_STREMIO_DB", str(tmp_path / "single-item-download.sqlite"))
+    monkeypatch.setenv("PY_STREMIO_API_TOKEN", "")
+    monkeypatch.setattr(api, "_active_jobs", {})
+    monkeypatch.setattr(api, "_completed_job_output", {})
+    monkeypatch.setattr(settings, "ROOT_FOLDER", tmp_path)
+    close_connection()
+
+    selected_folder = tmp_path / "series" / "Example Show" / "s02"
+    selected_folder.mkdir(parents=True)
+    received = {}
+
+    class Scanner:
+        def scan(self):
+            raise AssertionError("a single-item download must not scan the full library")
+
+    class Downloader:
+        def run(self, **kwargs):
+            received.update(kwargs)
+            return SimpleNamespace(total_downloaded=0, total_failed=0, skipped_folders=0, folders=[])
+
+    monkeypatch.setattr(
+        "py_stremio.app.AppService",
+        lambda: SimpleNamespace(scanner=Scanner(), downloader=Downloader()),
+    )
+    monkeypatch.setattr(
+        "py_stremio.storage.db.fetchone",
+        lambda _query, _params: {"rel_path": "series/Example Show/s02", "enabled": 1, "season": 2},
+    )
+
+    try:
+        with TestClient(app) as client:
+            response = client.post("/api/library/season/42/download")
+
+        assert response.status_code == 202
+        assert len(received["folders"]) == 1
+        assert received["folders"][0].path == selected_folder
     finally:
         close_connection()
 

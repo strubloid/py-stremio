@@ -5,6 +5,7 @@ import py_stremio.components.addons as addons
 from py_stremio.components.addons.models import StreamInfo
 from py_stremio.components.stremio import stremio_client
 from py_stremio.components.stremio.stremio_client import search_all_addons_for_streams
+from py_stremio.components.download import stream_download
 
 
 class FakeAddon:
@@ -177,6 +178,62 @@ def test_search_and_download_returns_successful_stream_addon_url(monkeypatch, tm
     assert result["success"] is True
     assert result["successful_url"] == "https://comet.feels.legal"
     assert result["working_urls"] == ["https://comet.feels.legal", "https://stream-only-addon"]
+
+
+def test_preferred_audio_rejects_wrong_track_and_tries_next_stream(monkeypatch, tmp_path):
+    streams = [
+        StreamInfo(name="Comet 1080p", url="https://dl.test/french.mkv", title="Dexter.Resurrection.S02E05"),
+        StreamInfo(name="Torrentio 1080p", url="https://dl.test/english.mkv", title="Dexter.Resurrection.S02E05"),
+    ]
+    checked = []
+    downloaded = []
+
+    monkeypatch.setattr(stremio_client, "_resolve_imdb_id", lambda title, imdb_id, season: "tt123")
+    monkeypatch.setattr(
+        stremio_client,
+        "search_all_addons_for_streams",
+        lambda *args, **kwargs: (streams, ["https://addon.test"]),
+    )
+    monkeypatch.setattr(stremio_client.settings, "DRY_RUN", False)
+    monkeypatch.setattr(stremio_client, "resolve_stream_download_url", lambda stream: stream.url)
+    monkeypatch.setattr(
+        stremio_client,
+        "download_stream_to_file",
+        lambda url, filename, **kwargs: downloaded.append(url),
+    )
+    monkeypatch.setattr(
+        stremio_client,
+        "audio_matches_preference",
+        lambda filename, preferred: checked.append(preferred) or len(checked) > 1,
+    )
+
+    result = stremio_client.search_and_download(
+        "Dexter Resurrection",
+        imdb_id="tt123",
+        season=2,
+        episode=5,
+        folder_path=str(tmp_path),
+        preferred_audio_language="english",
+    )
+
+    assert result["success"] is True
+    assert len(downloaded) == 2
+    assert checked == ["english", "english"]
+
+
+def test_audio_track_language_is_read_from_ffprobe_tags(monkeypatch, tmp_path):
+    monkeypatch.setattr("shutil.which", lambda _binary: "/usr/bin/ffprobe")
+    monkeypatch.setattr(
+        "subprocess.run",
+        lambda *args, **kwargs: SimpleNamespace(
+            returncode=0,
+            stdout='{"streams":[{"tags":{"language":"fra"},"disposition":{"default":1}},{"tags":{"language":"eng"},"disposition":{"default":0}}]}',
+            stderr="",
+        ),
+    )
+
+    assert stream_download.audio_matches_preference(tmp_path / "episode.mkv", "english") is False
+    assert stream_download.audio_matches_preference(tmp_path / "episode.mkv", "french") is True
 
 
 def test_search_and_download_marks_all_invalid_video_streams_permanent(monkeypatch, tmp_path):

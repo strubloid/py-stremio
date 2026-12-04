@@ -50,6 +50,7 @@ class BaseAddon(ABC):
                 sources=stream.get("sources"),
                 seeders=_stream_seeders(stream),
                 imdb_id=_stream_imdb_id(stream),
+                audio_tracks=_parse_audio_tracks(stream),
                 subtitle_tracks=_parse_subtitle_tracks(stream),
                 is_hls=_is_hls_stream_url(stream.get("url")),
             )
@@ -218,6 +219,18 @@ def _parse_subtitle_tracks(stream: dict) -> list[dict] | None:
             track["flag"] = entry["flag"]
         if track:
             tracks.append(track)
+    return tracks or None
+
+
+def _parse_audio_tracks(stream: dict) -> list[dict] | None:
+    raw = stream.get("audioTracks") or stream.get("audio_tracks") or stream.get("audio")
+    if isinstance(raw, dict):
+        raw = [raw]
+    elif isinstance(raw, str):
+        raw = [{"label": raw}]
+    if not isinstance(raw, list):
+        return None
+    tracks = [entry if isinstance(entry, dict) else {"label": str(entry)} for entry in raw]
     return tracks or None
 
 

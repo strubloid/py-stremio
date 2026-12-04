@@ -88,8 +88,8 @@ export function App() {
   const [selectedMovieId, setSelectedMovieId] = useState<number | null>(null)
   const [section, setSection] = useState<Section>(() => {
     const path = window.location.pathname
-    if (path === '/series') return 'series'
-    if (path === '/films' || path === '/movies') return 'movies'
+    if (path === '/series' || path.startsWith('/series/')) return 'series'
+    if (path === '/films' || path === '/movies' || path.startsWith('/films/') || path.startsWith('/movies/')) return 'movies'
     if (path === '/settings') return 'settings'
     if (path === '/download') return 'download'
     if (path === '/news') return 'news'
@@ -254,8 +254,8 @@ export function App() {
   useEffect(() => {
     const syncSectionFromPath = () => {
       const path = window.location.pathname
-      setSection(path === '/series' ? 'series'
-        : path === '/films' || path === '/movies' ? 'movies'
+      setSection(path === '/series' || path.startsWith('/series/') ? 'series'
+        : path === '/films' || path === '/movies' || path.startsWith('/films/') || path.startsWith('/movies/') ? 'movies'
           : path === '/settings' ? 'settings'
             : path === '/download' ? 'download'
               : path === '/news' ? 'news'
@@ -434,6 +434,39 @@ export function App() {
   const selectedSeries = series.find((item) => item.id === selectedSeriesId) ?? null
   const selectedSeason = selectedSeries?.seasons.find((item) => item.id === selectedSeasonId) ?? null
   const selectedMovie = movies.find((item) => item.id === selectedMovieId) ?? null
+  const slugify = (title: string) => title.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')
+
+  useEffect(() => {
+    const path = window.location.pathname
+    const seriesSlug = path.match(/^\/series\/([^/]+)/)?.[1]
+    const movieSlug = path.match(/^\/(?:films|movies)\/([^/]+)/)?.[1]
+    if (seriesSlug) {
+      const match = series.find((item) => slugify(item.title) === decodeURIComponent(seriesSlug))
+      if (match && match.id !== selectedSeriesId) {
+        const firstSeason = match.seasons.toSorted((left, right) => (left.season ?? 0) - (right.season ?? 0))[0]
+        setSelectedSeriesId(match.id)
+        setSelectedSeasonId(firstSeason?.id ?? null)
+        setSelectedMovieId(null)
+        setFocusedEpisode(null)
+        setHistory(null)
+        if (firstSeason) void loadEpisodeHistory({ id: firstSeason.id, kind: 'season' })
+      }
+    } else if (movieSlug) {
+      const match = movies.find((item) => slugify(item.title) === decodeURIComponent(movieSlug))
+      if (match && match.id !== selectedMovieId) {
+        setSelectedMovieId(match.id)
+        setSelectedSeriesId(null)
+        setHistory(null)
+        void loadEpisodeHistory({ id: match.id, kind: 'movie' })
+      }
+    } else if (path === '/series' || path === '/films' || path === '/movies') {
+      setSelectedSeriesId(null)
+      setSelectedMovieId(null)
+      setSelectedSeasonId(null)
+      setFocusedEpisode(null)
+      setDetailOwner(null)
+    }
+  }, [series, movies, selectedSeriesId, selectedMovieId])
 
   const loadEpisodeHistory = async (owner: { id: number; kind: 'season' | 'movie' }) => {
     setDetailOwner(owner)
@@ -460,7 +493,7 @@ export function App() {
     setSelectedMovieId(null)
     setHistory(null)
     setSection('series')
-    window.history.pushState({}, '', '/series')
+    window.history.pushState({}, '', `/series/${slugify(series.find((item) => item.id === seriesId)?.title ?? String(seriesId))}`)
     if (firstSeason) void loadEpisodeHistory({ id: firstSeason.id, kind: 'season' })
     window.scrollTo({ top: 0, behavior: 'smooth' })
   }
@@ -470,7 +503,7 @@ export function App() {
     setSelectedSeriesId(null)
     setHistory(null)
     setSection('movies')
-    window.history.pushState({}, '', '/films')
+    window.history.pushState({}, '', `/films/${slugify(movie.title)}`)
     void loadEpisodeHistory({ id: movie.id, kind: 'movie' })
     window.scrollTo({ top: 0, behavior: 'smooth' })
   }
@@ -489,7 +522,7 @@ export function App() {
     setSelectedMovieId(null)
     setHistory(null)
     setSection('series')
-    window.history.pushState({}, '', '/series')
+    window.history.pushState({}, '', `/series/${slugify(series.find((entry) => entry.id === seriesId)?.title ?? String(seriesId))}`)
     if (matchingSeason) void loadEpisodeHistory({ id: matchingSeason.id, kind: 'season' })
     window.scrollTo({ top: 0, behavior: 'smooth' })
   }
@@ -540,6 +573,21 @@ export function App() {
       setError(caught instanceof Error ? caught.message : 'Could not queue this re-download.')
     } finally {
       setBusyAction(null)
+    }
+  }
+
+  const deleteEpisodeFile = async (season: LibraryEntry, episode: number) => {
+    if (!window.confirm(`Delete Episode ${episode} from disk and the library catalog?`)) return
+    const headers = new Headers({ 'Content-Type': 'application/json' })
+    if (token) headers.set('Authorization', `Bearer ${token}`)
+    try {
+      const response = await fetch(`/api/episodes/${season.id}/file`, { method: 'DELETE', headers, body: JSON.stringify({ episode }) })
+      const body = await response.json() as { detail?: string }
+      if (!response.ok) throw new Error(body.detail || 'Could not delete the episode file.')
+      await Promise.all([refresh(), loadEpisodeHistory({ id: season.id, kind: 'season' })])
+      setError(null)
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : 'Could not delete the episode file.')
     }
   }
 
@@ -698,11 +746,11 @@ export function App() {
     }
   }
 
-  const runJob = useCallback(async (name: 'configs' | 'download' | 'download-quick' | 'calendar-refresh') => {
+  const runJob = useCallback(async (name: 'configs' | 'download' | 'download-quick' | 'calendar-refresh', libraryItem?: Pick<LibraryEntry, 'kind' | 'id' | 'title'>, addonUrl?: string, episode?: number) => {
     setBusyAction(name)
     if (name === 'configs' || name === 'download' || name === 'download-quick') {
       setEvents([])
-      const labels = { configs: 'Update library', download: 'Update and download', 'download-quick': 'Download only' }
+      const labels = { configs: 'Update library', download: 'Update and download', 'download-quick': libraryItem ? `Download ${libraryItem.title}` : 'Download only' }
       setJobOutput([{
         id: nextEventId.current++,
         message: `Submitting ${labels[name]} to the API worker`,
@@ -711,9 +759,23 @@ export function App() {
       }])
     }
     try {
-      const headers = token ? { Authorization: `Bearer ${token}` } : undefined
-      const response = await fetch(`/api/jobs/${name}`, { method: 'POST', headers })
-      if (!response.ok) throw new Error(response.status === 401 ? 'The API token was rejected.' : 'Could not start this job.')
+      const headers = new Headers()
+      if (libraryItem) headers.set('Content-Type', 'application/json')
+      if (token) headers.set('Authorization', `Bearer ${token}`)
+      const endpoint = libraryItem
+        ? `/api/library/${libraryItem.kind}/${libraryItem.id}/download`
+        : `/api/jobs/${name}`
+      const response = await fetch(endpoint, {
+        method: 'POST',
+        headers,
+        ...(libraryItem ? { body: JSON.stringify({ addon_url: addonUrl, episode }) } : {}),
+      })
+      if (!response.ok) {
+        const body = await response.json().catch(() => ({})) as { detail?: string }
+        throw new Error(body.detail ?? (response.status === 401
+          ? 'The API token was rejected.'
+          : libraryItem ? `Could not start a download for ${libraryItem.title}.` : 'Could not start this job.'))
+      }
       if (name === 'configs' || name === 'download' || name === 'download-quick') {
         setJobOutput((current) => [...current, {
           id: nextEventId.current++,
@@ -880,26 +942,28 @@ export function App() {
           : section === 'series' ? selectedSeries ? <SeriesDetail
             key={`${selectedSeries.id}-${selectedSeasonId}-${focusedEpisode ?? ''}`}
             series={selectedSeries}
+            token={token}
             selectedSeason={selectedSeason}
             history={detailOwner?.kind === 'season' ? history : null}
             loading={detailLoading && detailOwner?.kind === 'season'}
             busyEpisode={busyAction?.startsWith(`season-${selectedSeasonId}-`) ? Number(busyAction.split('-').at(-1)) : null}
             initialEpisode={focusedEpisode}
-            onBack={() => { setSelectedSeriesId(null); setSelectedSeasonId(null); setDetailOwner(null) }}
+            onBack={() => { window.history.pushState({}, '', '/series'); setSelectedSeriesId(null); setSelectedSeasonId(null); setDetailOwner(null) }}
             onSelectSeason={selectSeason}
             onSetWatched={(episodes, watched) => selectedSeason && void setWatched({ id: selectedSeason.id, kind: 'season' }, episodes, watched)}
             onRedownload={(season, episode) => void redownload({ id: season.id, kind: 'season' }, episode)}
+            onDeleteFile={(season, episode) => void deleteEpisodeFile(season, episode)}
           /> : <LibraryHome section="series" series={series} movies={movies} spotlight={spotlight} search={search} layout={settings?.library_layout ?? 'stremio'} onOpenSeries={openSeries} onOpenMovie={openMovie} onOpenSpotlight={openSpotlight} onRefreshSpotlight={() => void runJob('calendar-refresh')} />
             : section === 'movies' ? selectedMovie ? <MovieDetail
               movie={selectedMovie}
               history={detailOwner?.kind === 'movie' ? history : null}
               loading={detailLoading && detailOwner?.kind === 'movie'}
               busy={busyAction === `movie-${selectedMovie.id}-0`}
-              onBack={() => { setSelectedMovieId(null); setDetailOwner(null) }}
+              onBack={() => { window.history.pushState({}, '', '/films'); setSelectedMovieId(null); setDetailOwner(null) }}
               onSetWatched={(watched) => void setWatched({ id: selectedMovie.id, kind: 'movie' }, [0], watched)}
               onRedownload={() => void redownload({ id: selectedMovie.id, kind: 'movie' })}
                /> : <LibraryHome section="movies" series={series} movies={movies} spotlight={spotlight} search={search} layout={settings?.library_layout ?? 'stremio'} onOpenSeries={openSeries} onOpenMovie={openMovie} onOpenSpotlight={openSpotlight} onRefreshSpotlight={() => void runJob('calendar-refresh')} />
-            : section === 'download' ? <DownloadPage entries={library?.entries ?? []} events={events} jobOutput={jobOutput} running={Boolean(jobs?.active.some((job) => job.job === 'download' || job.job === 'download-quick'))} updating={Boolean(jobs?.active.some((job) => job.job === 'configs'))} downloadRunning={Boolean(jobs?.active.some((job) => job.job === 'download' || job.job === 'download-quick'))} stopping={Boolean(jobs?.active.some((job) => (job.job === 'download' || job.job === 'download-quick') && job.status === 'stopping'))} onStopDownloads={() => void stopDownloads()} busy={busyAction !== null} downloadThreads={settings?.download_threads ?? 2} onDownloadThreadsChange={updateDownloadThreads} activeWorkers={controls?.threads ?? null} onActiveWorkersChange={(threads) => void updateControls({ threads })} onStart={(job) => void runJob(job)} />
+            : section === 'download' ? <DownloadPage entries={library?.entries ?? []} events={events} jobOutput={jobOutput} running={Boolean(jobs?.active.some((job) => job.job === 'download' || job.job === 'download-quick'))} updating={Boolean(jobs?.active.some((job) => job.job === 'configs'))} downloadRunning={Boolean(jobs?.active.some((job) => job.job === 'download' || job.job === 'download-quick'))} stopping={Boolean(jobs?.active.some((job) => (job.job === 'download' || job.job === 'download-quick') && job.status === 'stopping'))} onStopDownloads={() => void stopDownloads()} busy={busyAction !== null} downloadThreads={settings?.download_threads ?? 2} onDownloadThreadsChange={updateDownloadThreads} activeWorkers={controls?.threads ?? null} onActiveWorkersChange={(threads) => void updateControls({ threads })} onStart={(job) => void runJob(job)} onStartItem={(item, addonUrl, episode) => void runJob('download-quick', item, addonUrl, episode)} token={token} audioLanguage={settings?.preferred_audio_language ?? 'english'} subtitleLanguages={settings?.preferred_subtitle_languages ?? ['english']} />
                 : section === 'news' ? <NewsPage
                   items={newsItems}
                   loading={newsLoading}

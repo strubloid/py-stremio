@@ -991,6 +991,59 @@ class TestSelectQualityStreamsWithLanguage:
         assert "Russian" in result[0].name
         assert "English" in result[1].name
 
+    def test_english_subtitles_do_not_satisfy_english_audio_preference(self, monkeypatch):
+        monkeypatch.setattr(stream_download.settings, "PREFERRED_LANGUAGES", ["any"])
+        french_audio = StreamInfo(
+            name="Torrentio 1080p",
+            title="Dexter.Resurrection.S02E05",
+            url="https://dl.test/french.mkv",
+            audio_tracks=[{"language": "fra"}],
+            subtitle_tracks=[{"flag": "eng", "label": "English"}],
+        )
+
+        result = stream_download.select_quality_streams(
+            [french_audio],
+            "1080p",
+            preferred_languages=[],
+            preferred_audio_language="english",
+            preferred_subtitle_languages=["english"],
+            target_season=2,
+            target_episode=5,
+            title="Dexter Resurrection",
+        )
+
+        assert result == []
+
+    def test_stream_must_match_audio_and_one_requested_subtitle(self, monkeypatch):
+        monkeypatch.setattr(stream_download.settings, "PREFERRED_LANGUAGES", ["any"])
+        english_audio_french_subtitles = StreamInfo(
+            name="Torrentio 1080p",
+            title="Dexter.Resurrection.S02E05",
+            url="https://dl.test/french-subs.mkv",
+            audio_tracks=[{"language": "eng"}],
+            subtitle_tracks=[{"flag": "fre", "label": "French"}],
+        )
+        english_audio_subtitles = StreamInfo(
+            name="Comet 1080p",
+            title="Dexter.Resurrection.S02E05",
+            url="https://dl.test/english.mkv",
+            audio_tracks=[{"language": "eng"}],
+            subtitle_tracks=[{"flag": "eng", "label": "English"}],
+        )
+
+        result = stream_download.select_quality_streams(
+            [english_audio_french_subtitles, english_audio_subtitles],
+            "1080p",
+            preferred_languages=[],
+            preferred_audio_language="english",
+            preferred_subtitle_languages=["english", "spanish"],
+            target_season=2,
+            target_episode=5,
+            title="Dexter Resurrection",
+        )
+
+        assert result == [english_audio_subtitles]
+
     def test_target_episode_filter_removes_unrelated_bobs_burgers_movie(self, monkeypatch):
         monkeypatch.setattr(
             stream_download.settings, "PREFERRED_LANGUAGES", ["english"]

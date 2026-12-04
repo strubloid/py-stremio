@@ -28,6 +28,10 @@ class InvalidVideoDownloadError(ValueError):
     """Raised when a resolved stream downloads an invalid placeholder/error file."""
 
 
+class AudioLanguageMismatchError(InvalidVideoDownloadError):
+    """Raised when downloaded audio tracks exclude the requested language."""
+
+
 class StreamStallError(RuntimeError):
     """Raised when a download receives no bytes for longer than the stall timeout.
 
@@ -556,6 +560,66 @@ def _stream_subtitle_language_codes(stream) -> set[str]:
     return codes
 
 
+def _languages_in_track_metadata(tracks) -> set[str]:
+    languages: set[str] = set()
+    if isinstance(tracks, str):
+        tracks = [{"label": tracks}]
+    for track in tracks or []:
+        if not isinstance(track, dict):
+            continue
+        for key in ("language", "lang", "flag", "code", "label", "title", "name"):
+            value = str(track.get(key) or "").lower()
+            for token in re.findall(r"[a-zA-ZÀ-ÿ]+", value):
+                language = _AUDIO_LANGUAGE_CODES.get(token)
+                if language:
+                    languages.add(language)
+    return languages
+
+
+def _filter_streams_by_track_preferences(
+    streams: list,
+    preferred_audio_language: str | None,
+    preferred_subtitle_languages: list[str] | None,
+) -> list:
+    audio_language = (preferred_audio_language or "").strip().lower()
+    preferred_audio = _AUDIO_LANGUAGE_CODES.get(audio_language, audio_language)
+    preferred_subtitles = {
+        _AUDIO_LANGUAGE_CODES.get(language.strip().lower(), language.strip().lower())
+        for language in (preferred_subtitle_languages or [])
+        if language and language.strip()
+    }
+    accepted = []
+    for stream in streams:
+        audio_tracks = getattr(stream, "audio_tracks", None)
+        audio_languages = _languages_in_track_metadata(audio_tracks)
+        subtitle_tracks = getattr(stream, "subtitle_tracks", None)
+        subtitle_languages = _stream_subtitle_language_codes(stream)
+        if preferred_audio:
+            if audio_languages and preferred_audio not in audio_languages:
+                continue
+            release_languages = _detect_languages(
+                f"{getattr(stream, 'title', '') or ''} "
+                f"{getattr(stream, 'name', '') or ''} "
+                f"{getattr(stream, 'filename', '') or ''}"
+            )
+            if (
+                not audio_languages
+                and release_languages
+                and "multi" not in release_languages
+                and preferred_audio not in release_languages
+            ):
+                continue
+        if (
+            preferred_subtitles
+            and subtitle_tracks
+            and subtitle_languages
+            and not (preferred_subtitles & subtitle_languages)
+        ):
+            continue
+        accepted.append(stream)
+    return accepted
+
+
 _SUBTITLE_FLAG_TO_LANGUAGE: dict[str, str] = {
     "eng": "english",
     "fra": "french",
@@ -800,6 +864,8 @@ def select_quality_streams(
     streams: list,
     preferred_quality: str,
     preferred_languages: list[str] | None = None,
+    preferred_audio_language: str | None = None,
+    preferred_subtitle_languages: list[str] | None = None,
     target_season: int | None = None,
     target_episode: int | None = None,
     title: str | None = None,
@@ -857,6 +923,11 @@ def select_quality_streams(
     # _filter_streams_by_title removed — IMDb ID + episode filter are sufficient
     # Apply language filter
     usable = filter_streams_by_language(usable, preferred_languages=preferred_languages)
+    usable = _filter_streams_by_track_preferences(
+        usable,
+        preferred_audio_language,
+        preferred_subtitle_languages,
+    )
     if not usable:
         return []
 
@@ -1185,6 +1256,78 @@ def _validate_video_structure(file_path) -> bool:
         return False
 
     return True
+
+
+_AUDIO_LANGUAGE_CODES = {
+    "en": "english", "eng": "english", "english": "english",
+    "fr": "french", "fra": "french", "fre": "french", "french": "french", "français": "french", "francais": "french",
+    "es": "spanish", "spa": "spanish", "spanish": "spanish",
+    "pt": "portuguese", "por": "portuguese", "portuguese": "portuguese",
+    "de": "german", "deu": "german", "ger": "german", "german": "german",
+    "it": "italian", "ita": "italian", "italian": "italian",
+    "ja": "japanese", "jpn": "japanese", "japanese": "japanese",
+    "ko": "korean", "kor": "korean", "korean": "korean",
+    "zh": "chinese", "zho": "chinese", "chi": "chinese", "chinese": "chinese",
+    "ru": "russian", "rus": "russian", "russian": "russian",
+    "nl": "dutch", "nld": "dutch", "dut": "dutch", "dutch": "dutch",
+    "pl": "polish", "pol": "polish", "polish": "polish",
+    "tr": "turkish", "tur": "turkish", "turkish": "turkish",
+    "hi": "hindi", "hin": "hindi", "hindi": "hindi",
+    "ar": "arabic", "ara": "arabic", "arabic": "arabic",
+}
+
+
+def _probe_audio_languages(file_path) -> set[str] | None:
+    """Return tagged audio languages, or None when ffprobe cannot inspect the file."""
+    import json
+    import shutil
+    import subprocess
+
+    ffprobe_path = shutil.which("ffprobe")
+    if not ffprobe_path:
+        return None
+    try:
+        result = subprocess.run(
+            [ffprobe_path, "-v", "error", "-select_streams", "a", "-show_entries", "stream_tags=language,title:stream_disposition=default", "-of", "json", str(file_path)],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if result.returncode != 0:
+        return None
+    try:
+        streams = json.loads(result.stdout).get("streams", [])
+    except (TypeError, json.JSONDecodeError):
+        return None
+    default_languages = set()
+    first_track_languages: set[str] = set()
+    for stream in streams:
+        tags = {str(key).lower(): str(value).lower() for key, value in (stream.get("tags") or {}).items()}
+        track_languages = set()
+        for value in (tags.get("language"), tags.get("title")):
+            if value:
+                for token in re.findall(r"[a-zA-ZÀ-ÿ]+", value.lower()):
+                    language = _AUDIO_LANGUAGE_CODES.get(token)
+                    if language:
+                        track_languages.add(language)
+        if not first_track_languages and track_languages:
+            first_track_languages = track_languages
+        if track_languages and (stream.get("disposition") or {}).get("default"):
+            default_languages.update(track_languages)
+    return default_languages or first_track_languages
+
+
+def audio_matches_preference(file_path, preferred_language: str) -> bool:
+    """Reject an identified default audio track that does not match the request.
+
+    If no language can be identified, the file is rejected when ffprobe ran
+    successfully. When ffprobe itself is unavailable, validation is skipped.
+    """
+    preferred = _AUDIO_LANGUAGE_CODES.get(preferred_language.strip().lower(), preferred_language.strip().lower())
+    languages = _probe_audio_languages(file_path)
+    return languages is not None and preferred in languages
 
 
 def _validate_completed_file(file_path, partial_path, check_structure=False) -> None:

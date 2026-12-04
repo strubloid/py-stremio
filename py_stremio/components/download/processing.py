@@ -3,6 +3,7 @@ from collections import deque
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
+import json
 from pathlib import Path
 import threading
 import time
@@ -82,6 +83,8 @@ class SeasonFolderTask:
     experimental_addons: list[str] | None
     missing_episodes: list[int]
     total_missing: int
+    subtitle_languages: list[str] = field(default_factory=list)
+    preferred_audio_language: str | None = None
     bandwidth_limiter: Any = None
     servers_lock: threading.Lock = field(default_factory=threading.Lock)
     config_lock: threading.Lock = field(default_factory=threading.Lock)
@@ -103,6 +106,7 @@ class SeasonFolderTask:
     # run because the next attempt may find a free slot in the per-host
     # window — the negative result is transient, not structural.
     preflight_indeterminate: bool = False
+    strict_addon: bool = False
     # Episodes whose .part file is on disk when the run starts. They
     # are already at the head of ``missing_episodes`` thanks to the
     # resume-first ordering in ``setup_season_folder``, but tracking
@@ -203,7 +207,7 @@ def setup_season_folder(
             print(f"    \U0001f9ea {len(experimental_addons)} experimental addon(s) loaded")
 
     quality = _preferred_quality(config)
-    preferred_languages = _preferred_languages(config)
+    preferred_languages, subtitle_languages = _effective_language_preferences(folder_path, config)
 
     existing_episodes = _existing_episodes_for_folder(folder_path, config.episode_count)
     start_episode = max(1, config.current_episode_download or 1)
@@ -376,6 +380,8 @@ def setup_season_folder(
         season=season,
         quality=quality,
         preferred_languages=preferred_languages,
+        subtitle_languages=subtitle_languages,
+        preferred_audio_language=preferred_languages[0] if preferred_languages else None,
         servers=servers,
         experimental_addons=experimental_addons,
         missing_episodes=missing,
@@ -634,6 +640,8 @@ def _do_download_one_episode(
             folder_path=str(task.folder_path),
             preferred_quality=task.quality,
             preferred_languages=task.preferred_languages,
+            preferred_audio_language=task.preferred_audio_language,
+            preferred_subtitle_languages=task.subtitle_languages,
             working_addons=active_servers,
             progress_callback=on_bytes,
             bandwidth_limiter=task.bandwidth_limiter,
@@ -649,6 +657,7 @@ def _do_download_one_episode(
             allow_lower=(
                 task.config.quality.allow_lower if task.config.quality else True
             ),
+            strict_addons=task.strict_addon,
         )
         # Post-download subtitle fallback. If the torrent did not embed
         # the language requested in download-config.json (e.g. a
@@ -658,7 +667,7 @@ def _do_download_one_episode(
         # ``DOWNLOAD_MISSING_SUBTITUTES`` (global) and ``subtitles``
         # (per-folder) so users can opt out.
         if result.get("success"):
-            _maybe_fetch_missing_subtitle(task, episode_num, result)
+            _maybe_fetch_missing_subtitle(task, episode_num, result, task.subtitle_languages)
     except BaseException as exc:
         error = exc
         raise
@@ -902,7 +911,29 @@ def _preferred_languages(config) -> list[str] | None:
     return None
 
 
-def _maybe_fetch_missing_subtitle(task, episode_num: int, result: dict[str, Any]) -> None:
+def _effective_language_preferences(folder_path: Path, config) -> tuple[list[str], list[str]]:
+    from py_stremio.components.configs.app_settings import settings
+
+    configured_audio = _preferred_languages(config)
+    audio = configured_audio if configured_audio and configured_audio != settings.PREFERRED_LANGUAGES else ([settings.PREFERRED_AUDIO_LANGUAGE] if settings.PREFERRED_AUDIO_LANGUAGE else [])
+    subtitles = [config.subtitles] if isinstance(config.subtitles, str) and config.subtitles.lower() not in ("off", "none", "") else []
+    if not subtitles or subtitles == ["english"]:
+        subtitles = list(settings.PREFERRED_SUBTITLE_LANGUAGES)
+    try:
+        from py_stremio.storage.catalog import get_runtime_setting
+
+        series_path = str(folder_path.parent.resolve().relative_to(settings.ROOT_FOLDER.resolve()))
+        override = json.loads(get_runtime_setting(f"series_language_preferences:{series_path}", "{}") or "{}")
+        if override.get("audio_language"):
+            audio = [override["audio_language"]]
+        if override.get("subtitle_languages") is not None:
+            subtitles = list(override["subtitle_languages"])
+    except (ValueError, TypeError, json.JSONDecodeError):
+        pass
+    return audio, subtitles
+
+
+def _maybe_fetch_missing_subtitle(task, episode_num: int, result: dict[str, Any], subtitle_languages: list[str] | None = None) -> None:
     """Best-effort post-download subtitle fetch.
 
     Calls into ``subtitle_service.ensure_subtitle_for_downloaded_file``
@@ -921,22 +952,27 @@ def _maybe_fetch_missing_subtitle(task, episode_num: int, result: dict[str, Any]
     filename = result.get("filename")
     if not filename:
         return
-    file_path = task.folder_path / filename
-    requested_language = getattr(task.config, "subtitles", None) or "english"
-    try:
-        saved = ensure_subtitle_for_downloaded_file(
-            file_path,
-            imdb_id=task.config.imdb_id,
-            title=task.title,
-            season=task.season,
-            episode=episode_num,
-            requested_language=requested_language,
-        )
-    except Exception as exc:
-        from py_stremio.components.errors import report_error
-
-        report_error(context="ensure_subtitle(episode)", exception=exc)
+    if subtitle_languages is not None and not subtitle_languages:
         return
+    file_path = task.folder_path / filename
+    requested_languages = subtitle_languages or [getattr(task.config, "subtitles", None) or "english"]
+    saved = None
+    for requested_language in requested_languages:
+        try:
+            saved = ensure_subtitle_for_downloaded_file(
+                file_path,
+                imdb_id=task.config.imdb_id,
+                title=task.title,
+                season=task.season,
+                episode=episode_num,
+                requested_language=requested_language,
+            )
+        except Exception as exc:
+            from py_stremio.components.errors import report_error
+
+            report_error(context="ensure_subtitle(episode)", exception=exc)
+        if saved:
+            break
     if saved:
         print(f"    📝 Saved subtitle: {saved.name}")
 
@@ -1358,6 +1394,7 @@ def process_season_folder(
     live_configs: list | None = None,
     workers_ref: list[int] | None = None,
     force_episode: int | None = None,
+    selected_addon: str | None = None,
 ) -> dict:
     """Process a season folder — backward-compatible wrapper around the task system.
 
@@ -1382,6 +1419,12 @@ def process_season_folder(
     )
     if task is None:
         return {"skipped": True, "reason": "setup returned no task"}
+
+    if selected_addon:
+        task.servers = [selected_addon]
+        task.no_working_addons = False
+        task.preflight_indeterminate = False
+        task.strict_addon = True
 
     if live_configs is not None:
         live_configs.append(task.config)
@@ -1677,6 +1720,7 @@ def process_movie_folder(
     bandwidth_limiter=None,
     live_configs: list | None = None,
     force_redownload: bool = False,
+    selected_addon: str | None = None,
 ) -> dict:
     """Process a movie folder and download missing content from Stremio.
 
@@ -1768,15 +1812,15 @@ def process_movie_folder(
         )
 
     title = config.search_group or config.title or folder_path.name
-    servers = unique_manifest_urls(config.servers)
+    servers = unique_manifest_urls([selected_addon] if selected_addon else config.servers)
     disabled = set(unique_manifest_urls(config.disabled_servers))
-    if disabled:
+    if disabled and not selected_addon:
         servers = [s for s in servers if s not in disabled]
-    preferred_languages = _preferred_languages(config)
+    preferred_languages, subtitle_languages = _effective_language_preferences(folder_path, config)
 
     # Pre-flight addon discovery for movies
     stremio_id = build_stremio_id(config.imdb_id, title, None, None) if config.imdb_id else build_stremio_id(None, title, None, None)
-    if not servers:
+    if not servers and not selected_addon:
         movie_preflight = _coerce_preflight(
             preflight_discover_working_addons("movie", stremio_id)
         )
@@ -1900,7 +1944,9 @@ def process_movie_folder(
             episode=None,
             folder_path=str(folder_path),
             preferred_quality=quality,
-            preferred_languages=preferred_languages,
+                preferred_languages=preferred_languages,
+                preferred_audio_language=preferred_languages[0] if preferred_languages else None,
+                preferred_subtitle_languages=subtitle_languages,
             working_addons=servers,
             content_type="movie",
             progress_callback=on_movie_bytes,
@@ -1910,6 +1956,7 @@ def process_movie_folder(
             quality_fallbacks=config.quality.fallbacks if config.quality else None,
             allow_higher=config.quality.allow_higher if config.quality else False,
             allow_lower=config.quality.allow_lower if config.quality else True,
+            strict_addons=bool(selected_addon),
         )
     except BaseException as exc:
         error = exc
@@ -1949,14 +1996,18 @@ def process_movie_folder(
                 ensure_subtitle_for_downloaded_file,
             )
 
-            saved = ensure_subtitle_for_downloaded_file(
-                movie_file_path,
-                imdb_id=config.imdb_id,
-                title=title,
-                season=None,
-                episode=None,
-                requested_language=getattr(config, "subtitles", None) or "english",
-            )
+            saved = None
+            for requested_language in subtitle_languages:
+                saved = ensure_subtitle_for_downloaded_file(
+                    movie_file_path,
+                    imdb_id=config.imdb_id,
+                    title=title,
+                    season=None,
+                    episode=None,
+                    requested_language=requested_language,
+                )
+                if saved:
+                    break
         except Exception as exc:
             from py_stremio.components.errors import report_error
 

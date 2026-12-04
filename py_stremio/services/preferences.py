@@ -14,6 +14,8 @@ _PREFERENCE_KEYS = {
     "download_threads": "DOWNLOAD_THREADS",
     "internet_speed_limit": "INTERNET_SPEED_LIMIT",
     "preferred_languages": "PREFERRED_LANGUAGES",
+    "preferred_audio_language": "PREFERRED_AUDIO_LANGUAGE",
+    "preferred_subtitle_languages": "PREFERRED_SUBTITLE_LANGUAGES",
     "max_download_attempts": "MAX_DOWNLOAD_ATTEMPTS",
     "configs_cache_hours": "CONFIGS_CACHE_HOURS",
     "library_layout": "",
@@ -58,6 +60,10 @@ def load_saved_preferences() -> None:
                 parsed = max(0.0, min(168.0, float(parsed)))
             elif key == "preferred_languages":
                 parsed = [str(language).strip() for language in parsed if str(language).strip()]
+            elif key == "preferred_audio_language":
+                parsed = str(parsed or "").strip().lower()
+            elif key == "preferred_subtitle_languages":
+                parsed = [str(language).strip().lower() for language in parsed if str(language).strip()]
             elif key == "library_layout":
                 parsed = _LAYOUT_ALIASES.get(parsed, parsed)
                 if parsed not in _LIBRARY_LAYOUTS:
@@ -92,6 +98,10 @@ def save_preferences(values: dict) -> dict:
             value = max(0.0, min(168.0, float(value)))
         elif key == "preferred_languages":
             value = [str(language).strip() for language in value if str(language).strip()]
+        elif key == "preferred_audio_language":
+            value = str(value or "").strip().lower()
+        elif key == "preferred_subtitle_languages":
+            value = [str(language).strip().lower() for language in value if str(language).strip()]
         elif key == "library_layout":
             value = _LAYOUT_ALIASES.get(value, value)
             if value not in _LIBRARY_LAYOUTS:
@@ -115,6 +125,8 @@ def get_preferences() -> dict:
         "download_threads": settings.DOWNLOAD_THREADS,
         "internet_speed_limit": settings.INTERNET_SPEED_LIMIT,
         "preferred_languages": list(settings.PREFERRED_LANGUAGES),
+        "preferred_audio_language": settings.PREFERRED_AUDIO_LANGUAGE,
+        "preferred_subtitle_languages": list(settings.PREFERRED_SUBTITLE_LANGUAGES),
         "max_download_attempts": settings.MAX_DOWNLOAD_ATTEMPTS,
         "configs_cache_hours": settings.CONFIGS_CACHE_HOURS,
         "library_layout": library_layout,

@@ -757,6 +757,88 @@ def test_download_folders_ctrl_c_cancels_pending_workers_without_waiting(tmp_pat
     assert sorted(cancelled) == ["s01", "s02"]
 
 
+def test_download_service_catalog_sync_only_receives_successfully_downloaded_folders(tmp_path, monkeypatch):
+    from py_stremio.services.download import DownloadService
+
+    selected = tmp_path / "movies" / "Selected Film"
+    unrelated = tmp_path / "movies" / "Other Film"
+    selected.mkdir(parents=True)
+    unrelated.mkdir(parents=True)
+    folders = [
+        ScannedFolder(selected, FolderType.MOVIES, selected.parent),
+        ScannedFolder(unrelated, FolderType.MOVIES, unrelated.parent),
+    ]
+    test_settings = SimpleNamespace(
+        ROOT_FOLDER=tmp_path,
+        DRY_RUN=False,
+        INTERNET_SPEED_LIMIT=100,
+        INTERNET_MAX_SPEED_MBPS=100,
+    )
+    monkeypatch.setattr("py_stremio.services.download.settings", test_settings)
+    monkeypatch.setattr("py_stremio.storage.db.get_db_path", lambda: tmp_path / "missing.sqlite")
+    monkeypatch.setattr("py_stremio.services.download.resolve_max_speed_mbps", lambda default_mbps: default_mbps)
+    monkeypatch.setattr("py_stremio.services.download.build_limiter", lambda *args, **kwargs: None)
+    monkeypatch.setattr("py_stremio.services.download.create_download_ui", lambda *args, **kwargs: SimpleNamespace(
+        workers_ref=[1], on_4k_toggle=lambda callback: None, progress=lambda event: None,
+        print=lambda *args, **kwargs: None, start=lambda: None, stop=lambda: None,
+    ))
+    monkeypatch.setattr("py_stremio.services.session_controls.register_download_ui", lambda ui: None)
+    monkeypatch.setattr("py_stremio.services.session_controls.unregister_download_ui", lambda ui: None)
+    monkeypatch.setattr("py_stremio.services.download.DownloadService._run_processor", lambda self, folder, **kwargs: {
+        "downloaded": 1 if folder.path == selected else 0,
+        "failed": 0,
+    })
+    monkeypatch.setattr("py_stremio.components.reports.report.send_email_report", lambda report: None)
+    synced = []
+    monkeypatch.setattr("py_stremio.services.library_catalog.sync_catalog_from_folders", lambda folders, **kwargs: synced.extend(folders))
+
+    service = DownloadService()
+    service.scanner.scan = lambda **kwargs: folders
+    service.run(folders, terminal_output=False)
+
+    assert [folder.path for folder in synced] == [selected]
+
+
+def test_stopping_download_skips_catalog_sync(tmp_path, monkeypatch):
+    from py_stremio.services.download import DownloadService
+    from py_stremio.utils.cancellation import clear_shutdown, request_shutdown
+
+    selected = tmp_path / "movies" / "Selected Film"
+    selected.mkdir(parents=True)
+    folder = ScannedFolder(selected, FolderType.MOVIES, selected.parent)
+    test_settings = SimpleNamespace(
+        ROOT_FOLDER=tmp_path,
+        DRY_RUN=False,
+        INTERNET_SPEED_LIMIT=100,
+        INTERNET_MAX_SPEED_MBPS=100,
+    )
+    monkeypatch.setattr("py_stremio.services.download.settings", test_settings)
+    monkeypatch.setattr("py_stremio.storage.db.get_db_path", lambda: tmp_path / "missing.sqlite")
+    monkeypatch.setattr("py_stremio.services.download.resolve_max_speed_mbps", lambda default_mbps: default_mbps)
+    monkeypatch.setattr("py_stremio.services.download.build_limiter", lambda *args, **kwargs: None)
+    monkeypatch.setattr("py_stremio.services.download.create_download_ui", lambda *args, **kwargs: SimpleNamespace(
+        workers_ref=[1], on_4k_toggle=lambda callback: None, progress=lambda event: None,
+        print=lambda *args, **kwargs: None, start=lambda: None, stop=lambda: None,
+    ))
+    monkeypatch.setattr("py_stremio.services.session_controls.register_download_ui", lambda ui: None)
+    monkeypatch.setattr("py_stremio.services.session_controls.unregister_download_ui", lambda ui: None)
+    monkeypatch.setattr("py_stremio.services.download.DownloadService._run_processor", lambda self, folder, **kwargs: (
+        request_shutdown() or {"downloaded": 1, "failed": 0}
+    ))
+    monkeypatch.setattr("py_stremio.components.reports.report.send_email_report", lambda report: None)
+    synced = []
+    monkeypatch.setattr("py_stremio.services.library_catalog.sync_catalog_from_folders", lambda folders, **kwargs: synced.extend(folders))
+    clear_shutdown()
+
+    try:
+        service = DownloadService()
+        service.scanner.scan = lambda **kwargs: [folder]
+        service.run([folder], terminal_output=False)
+        assert synced == []
+    finally:
+        clear_shutdown()
+
+
 def test_cron_speed_percent_honors_wrapper_env(monkeypatch):
     """The cron wrapper's INTERNET_SPEED_LIMIT (--speed on install) must
     win over the hardcoded CRON_SPEED_PERCENT=80 preset, otherwise the

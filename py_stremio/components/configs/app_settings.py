@@ -140,6 +140,10 @@ class Settings:
     PREFERRED_LANGUAGES: list[str] = field(default_factory=lambda: [
         lang.strip() for lang in os.getenv("PREFERRED_LANGUAGES", "english").split(",") if lang.strip()
     ])
+    PREFERRED_AUDIO_LANGUAGE: str = field(default_factory=lambda: os.getenv("PREFERRED_AUDIO_LANGUAGE", "english").strip().lower())
+    PREFERRED_SUBTITLE_LANGUAGES: list[str] = field(default_factory=lambda: [
+        lang.strip().lower() for lang in os.getenv("PREFERRED_SUBTITLE_LANGUAGES", "english").split(",") if lang.strip()
+    ])
 
     STREMIO_ADDON_URL: str | None = field(default_factory=lambda: os.getenv("STREMIO_ADDON_URL"))
     STREMIO_ADDON_URL_BASE: str = field(default_factory=lambda: os.getenv("STREMIO_ADDON_URL_BASE") or "https://torrentio.strem.fun")

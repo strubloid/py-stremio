@@ -1,6 +1,7 @@
 """Public Stremio client facade for stream search and downloads."""
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any, Callable
 
 from py_stremio.components.addons.models import StreamInfo
@@ -18,10 +19,12 @@ from py_stremio.components.addons.experimental import (
 from py_stremio.components.stremio.stremio_ids import build_stremio_id
 from py_stremio.components.stremio.stremio_metadata import get_imdb_id, get_series_imdb_id
 from py_stremio.components.download.stream_download import (
+    AudioLanguageMismatchError,
     InvalidVideoDownloadError,
     RangeNotSupportedError,
     StreamStallError,
     build_media_filename,
+    audio_matches_preference,
     can_retry_with_debrid,
     download_stream_to_file,
     resolve_stream_download_url,
@@ -105,6 +108,8 @@ def search_and_download(
     folder_path: str | None = None,
     preferred_quality: str = "1080p",
     preferred_languages: list[str] | None = None,
+    preferred_audio_language: str | None = None,
+    preferred_subtitle_languages: list[str] | None = None,
     working_addons: list[str] | None = None,
     progress_callback=None,
     bandwidth_limiter=None,
@@ -115,6 +120,7 @@ def search_and_download(
     quality_fallbacks: list[str] | None = None,
     allow_higher: bool = False,
     allow_lower: bool = True,
+    strict_addons: bool = False,
 ) -> dict:
     """Search addons for a given movie/episode, try to download it.
 
@@ -177,6 +183,8 @@ def search_and_download(
             folder_path=folder_path,
             preferred_quality=preferred_quality,
             preferred_languages=preferred_languages,
+            preferred_audio_language=preferred_audio_language,
+            preferred_subtitle_languages=preferred_subtitle_languages,
             progress_callback=progress_callback,
             bandwidth_limiter=bandwidth_limiter,
             stage_tracker=stage_tracker,
@@ -185,6 +193,7 @@ def search_and_download(
             quality_fallbacks=quality_fallbacks,
             allow_higher=allow_higher,
             allow_lower=allow_lower,
+            strict_addons=strict_addons,
         )
         last_result = result
         if result.get("success"):
@@ -193,7 +202,7 @@ def search_and_download(
     # ── Experimental addon fallback ────────────────────────────────────
     # If all normal strategies failed and experimental addons are available,
     # try them as a last resort before declaring failure.
-    if not last_result or not last_result.get("success"):
+    if not strict_addons and (not last_result or not last_result.get("success")):
         if experimental_addons:
             if stage_tracker:
                 stage_tracker.set_experimental(len(experimental_addons))
@@ -204,6 +213,8 @@ def search_and_download(
                 folder_path=folder_path,
                 preferred_quality=preferred_quality,
                 preferred_languages=preferred_languages,
+                preferred_audio_language=preferred_audio_language,
+                preferred_subtitle_languages=preferred_subtitle_languages,
                 progress_callback=progress_callback,
                 bandwidth_limiter=bandwidth_limiter,
                 quality_fallbacks=quality_fallbacks,
@@ -229,6 +240,8 @@ def _search_single_id(
     folder_path: str | None = None,
     preferred_quality: str = "1080p",
     preferred_languages: list[str] | None = None,
+    preferred_audio_language: str | None = None,
+    preferred_subtitle_languages: list[str] | None = None,
     progress_callback=None,
     bandwidth_limiter=None,
     stage_tracker: StageTracker | None = None,
@@ -237,6 +250,7 @@ def _search_single_id(
     quality_fallbacks: list[str] | None = None,
     allow_higher: bool = False,
     allow_lower: bool = True,
+    strict_addons: bool = False,
 ) -> dict:
     """Search addons for a single identifier and try to download."""
 
@@ -268,6 +282,8 @@ def _search_single_id(
             folder_path=folder_path,
             preferred_quality=preferred_quality,
             preferred_languages=preferred_languages,
+            preferred_audio_language=preferred_audio_language,
+            preferred_subtitle_languages=preferred_subtitle_languages,
             progress_callback=progress_callback,
             bandwidth_limiter=bandwidth_limiter,
             imdb_id=imdb_id,
@@ -276,6 +292,9 @@ def _search_single_id(
             allow_lower=allow_lower,
         )
         if cached_result.get("success"):
+            return cached_result
+
+        if strict_addons:
             return cached_result
 
         # Mark cached servers as fully scanned
@@ -307,6 +326,8 @@ def _search_single_id(
             folder_path=folder_path,
             preferred_quality=preferred_quality,
             preferred_languages=preferred_languages,
+            preferred_audio_language=preferred_audio_language,
+            preferred_subtitle_languages=preferred_subtitle_languages,
             progress_callback=progress_callback,
             bandwidth_limiter=bandwidth_limiter,
             imdb_id=imdb_id,
@@ -338,6 +359,9 @@ def _search_single_id(
         return {"success": False, "error": "No streams found in cached addons",
                 "working_urls": [], "permanent_failure": False}
 
+    if strict_addons and not working_addons:
+        return {"success": False, "error": "No selected addon was configured", "working_urls": [], "permanent_failure": True}
+
     def _on_full_progress(done: int, total: int) -> None:
         if stage_tracker is not None:
             stage_tracker.set_servers(total)
@@ -347,7 +371,7 @@ def _search_single_id(
         id_type,
         stremio_id,
         working_addons,
-        preferred_languages=preferred_languages,
+        preferred_languages=[] if preferred_audio_language else preferred_languages,
         on_progress=_on_full_progress,
     )
     if stage_tracker:
@@ -367,6 +391,8 @@ def _search_single_id(
         folder_path=folder_path,
         preferred_quality=preferred_quality,
         preferred_languages=preferred_languages,
+        preferred_audio_language=preferred_audio_language,
+        preferred_subtitle_languages=preferred_subtitle_languages,
         progress_callback=progress_callback,
         bandwidth_limiter=bandwidth_limiter,
         imdb_id=imdb_id,
@@ -388,6 +414,8 @@ def _try_download_streams(
     folder_path: str | None = None,
     preferred_quality: str = "1080p",
     preferred_languages: list[str] | None = None,
+    preferred_audio_language: str | None = None,
+    preferred_subtitle_languages: list[str] | None = None,
     progress_callback=None,
     bandwidth_limiter=None,
     imdb_id: str | None = None,
@@ -413,6 +441,8 @@ def _try_download_streams(
         streams,
         preferred_quality,
         preferred_languages=preferred_languages,
+        preferred_audio_language=preferred_audio_language,
+        preferred_subtitle_languages=preferred_subtitle_languages,
         target_season=season,
         target_episode=episode,
         title=title,
@@ -469,14 +499,27 @@ def _try_download_streams(
                 preserve_partial_on_unsupported_range=True,
                 stream=stream,
             )
+            if preferred_audio_language and not audio_matches_preference(filename, preferred_audio_language):
+                Path(filename).unlink(missing_ok=True)
+                raise AudioLanguageMismatchError(
+                    f"Downloaded audio could not be verified as the preferred language: {preferred_audio_language}"
+                )
             return _success_result(filename, stream, working_urls)
+        except AudioLanguageMismatchError as e:
+            invalid_download_errors += 1
+            transient_download_errors += 1
+            last_error = str(e)
+            from py_stremio.components.errors.error_logger import log_error
+
+            log_error(f"audio_language_mismatch({stream.addon_name})", e, stream.url or stream.info_hash or "?")
+            continue
         except InvalidVideoDownloadError as e:
             invalid_download_errors += 1
             from py_stremio.components.errors.error_logger import log_error
 
             log_error(f"invalid_video({stream.addon_name})", e, stream.url or stream.info_hash or "?")
             if can_retry_with_debrid(stream, download_url):
-                retry_result = _retry_with_real_debrid(stream, filename, working_urls, progress_callback=progress_callback, bandwidth_limiter=bandwidth_limiter)
+                retry_result = _retry_with_real_debrid(stream, filename, working_urls, progress_callback=progress_callback, bandwidth_limiter=bandwidth_limiter, preferred_audio_language=preferred_audio_language)
                 if retry_result:
                     return retry_result
             last_error = str(e)
@@ -509,7 +552,7 @@ def _try_download_streams(
 
             log_error(f"download_stream({stream.addon_name})", e, stream.url or stream.info_hash or "?")
             if can_retry_with_debrid(stream, download_url):
-                retry_result = _retry_with_real_debrid(stream, filename, working_urls, progress_callback=progress_callback, bandwidth_limiter=bandwidth_limiter)
+                retry_result = _retry_with_real_debrid(stream, filename, working_urls, progress_callback=progress_callback, bandwidth_limiter=bandwidth_limiter, preferred_audio_language=preferred_audio_language)
                 if retry_result:
                     return retry_result
             last_error = str(e)
@@ -538,7 +581,7 @@ def _resolve_imdb_id(title: str, imdb_id: str | None, season: int | None) -> str
     return imdb_id
 
 
-def _retry_with_real_debrid(stream: StreamInfo, filename: str, working_urls: list[str], progress_callback=None, bandwidth_limiter=None) -> dict | None:
+def _retry_with_real_debrid(stream: StreamInfo, filename: str, working_urls: list[str], progress_callback=None, bandwidth_limiter=None, preferred_audio_language: str | None = None) -> dict | None:
     if not stream.info_hash:
         return None
 
@@ -558,6 +601,11 @@ def _retry_with_real_debrid(stream: StreamInfo, filename: str, working_urls: lis
             thread_id=thread_id,
             stream=stream,
         )
+        if preferred_audio_language and not audio_matches_preference(filename, preferred_audio_language):
+            Path(filename).unlink(missing_ok=True)
+            raise AudioLanguageMismatchError(
+                f"Real-Debrid audio could not be verified as the preferred language: {preferred_audio_language}"
+            )
         return _success_result(filename, stream, working_urls)
     except Exception as e:
         from py_stremio.components.errors.error_logger import log_error
@@ -586,6 +634,8 @@ def _try_experimental_addons(
     folder_path: str | None = None,
     preferred_quality: str = "1080p",
     preferred_languages: list[str] | None = None,
+    preferred_audio_language: str | None = None,
+    preferred_subtitle_languages: list[str] | None = None,
     progress_callback=None,
     bandwidth_limiter=None,
     experimental_urls: list[str] | None = None,
@@ -625,6 +675,8 @@ def _try_experimental_addons(
         folder_path=folder_path,
         preferred_quality=preferred_quality,
         preferred_languages=preferred_languages,
+        preferred_audio_language=preferred_audio_language,
+        preferred_subtitle_languages=preferred_subtitle_languages,
         progress_callback=progress_callback,
         bandwidth_limiter=bandwidth_limiter,
         imdb_id=imdb_id,

@@ -60,10 +60,26 @@ class RedownloadRequest(BaseModel):
     episode: int | None = Field(default=None, ge=1)
 
 
+class LibraryDownloadRequest(BaseModel):
+    addon_url: str | None = Field(default=None, max_length=2048)
+    episode: int | None = Field(default=None, ge=1)
+
+
+class SeriesLanguagePreferences(BaseModel):
+    audio_language: str | None = Field(default=None, max_length=40)
+    subtitle_languages: list[str] | None = Field(default=None, max_length=15)
+
+
+class DeleteEpisodeFileRequest(BaseModel):
+    episode: int = Field(ge=1)
+
+
 class SettingsUpdate(BaseModel):
     download_threads: int | None = Field(default=None, ge=1, le=16)
     internet_speed_limit: int | None = Field(default=None, ge=1, le=100)
     preferred_languages: list[str] | None = Field(default=None, max_length=15)
+    preferred_audio_language: str | None = Field(default=None, max_length=40)
+    preferred_subtitle_languages: list[str] | None = Field(default=None, max_length=15)
     max_download_attempts: int | None = Field(default=None, ge=0, le=50)
     configs_cache_hours: float | None = Field(default=None, ge=0, le=168)
     library_layout: Literal["stremio", "netflix", "apple-tv", "plex", "disney-plus", "prime-video"] | None = None
@@ -229,6 +245,110 @@ def library(authorization: str | None = Header(default=None)) -> dict:
         "missing": missing_total,
         "known_seasons": known_seasons,
     }
+
+
+@app.get("/api/library/series/{series_id}/preferences")
+def get_series_language_preferences(series_id: int, authorization: str | None = Header(default=None)) -> dict:
+    _authorize(authorization)
+    from py_stremio.storage.db import fetchone
+    from py_stremio.storage.catalog import get_runtime_setting
+
+    row = fetchone("SELECT rel_path FROM series WHERE id=?", (series_id,))
+    if not row:
+        raise HTTPException(status_code=404, detail="Series not found")
+    raw = _decode_json(get_runtime_setting(f"series_language_preferences:{row['rel_path']}"), {})
+    return {"audio_language": raw.get("audio_language"), "subtitle_languages": raw.get("subtitle_languages")}
+
+
+@app.put("/api/library/series/{series_id}/preferences")
+def set_series_language_preferences(series_id: int, request: SeriesLanguagePreferences, authorization: str | None = Header(default=None)) -> dict:
+    _authorize(authorization)
+    from py_stremio.storage.db import fetchone
+    from py_stremio.storage.catalog import set_runtime_setting
+
+    row = fetchone("SELECT rel_path FROM series WHERE id=?", (series_id,))
+    if not row:
+        raise HTTPException(status_code=404, detail="Series not found")
+    audio = (request.audio_language or "").strip() or None
+    subtitles = None if request.subtitle_languages is None else list(dict.fromkeys(item.strip().lower() for item in request.subtitle_languages if item.strip()))
+    set_runtime_setting(f"series_language_preferences:{row['rel_path']}", json.dumps({"audio_language": audio, "subtitle_languages": subtitles}))
+    return {"audio_language": audio, "subtitle_languages": subtitles}
+
+
+@app.delete("/api/episodes/{owner_id}/file")
+def delete_episode_file(owner_id: int, request: DeleteEpisodeFileRequest, authorization: str | None = Header(default=None)) -> dict:
+    _authorize(authorization)
+    from py_stremio.storage.db import fetchall, fetchone, transaction
+    from py_stremio.utils.media import parse_episode_number, parse_season_from_folder
+
+    owner = fetchone(
+        """SELECT seasons.rel_path, seasons.season, series.rel_path AS series_rel_path
+           FROM seasons JOIN series ON series.id=seasons.series_id WHERE seasons.id=?""",
+        (owner_id,),
+    )
+    if not owner:
+        raise HTTPException(status_code=404, detail="Season not found")
+    root = settings.ROOT_FOLDER.resolve()
+    folder = (root / owner["rel_path"]).resolve()
+    series_folder = (root / owner["series_rel_path"]).resolve()
+    if not folder.is_relative_to(root) or not series_folder.is_relative_to(root):
+        raise HTTPException(status_code=400, detail="Media folder is outside the configured root")
+    season_folders = []
+    if series_folder.is_dir():
+        season_folders = [
+            child.resolve()
+            for child in series_folder.iterdir()
+            if child.is_dir()
+            and not child.is_symlink()
+            and parse_season_from_folder(child.name) == int(owner["season"])
+        ]
+    if len(season_folders) == 1:
+        folder = season_folders[0]
+    if not folder.is_dir() or not folder.is_relative_to(root):
+        raise HTTPException(status_code=404, detail="Season folder not found under the configured media root")
+
+    inventory = fetchall(
+        "SELECT rel_path FROM files WHERE owner_kind='season' AND owner_id=? AND (episode=? OR episode IS NULL) AND is_part=0",
+        (owner_id, request.episode),
+    )
+    candidates: dict[str, Path] = {}
+    for entry in inventory:
+        target = (folder / entry["rel_path"]).resolve()
+        if target.parent == folder and target.is_file():
+            candidates[target.name] = target
+    # The disk is authoritative: catalog inventory can lag behind scans or
+    # contain an old filename, so also match the episode token in the files.
+    for target in folder.iterdir():
+        if target.is_file() and target.suffix.lower() in {".mkv", ".mp4", ".avi", ".mov", ".wmv", ".m4v"}:
+            if parse_episode_number(target.name) == request.episode:
+                candidates[target.name] = target
+    if not candidates:
+        raise HTTPException(status_code=404, detail=f"Episode {request.episode} video was not found in {folder.name}")
+
+    removed = []
+    for target in candidates.values():
+        target.unlink()
+        removed.append(target.name)
+        for sidecar in folder.glob(f"{target.stem}.*.srt"):
+            sidecar.unlink(missing_ok=True)
+        (folder / f"{target.stem}.srt").unlink(missing_ok=True)
+    with transaction() as conn:
+        conn.execute("DELETE FROM files WHERE owner_kind='season' AND owner_id=? AND episode=? AND is_part=0", (owner_id, request.episode))
+        for filename in removed:
+            conn.execute("DELETE FROM files WHERE owner_kind='season' AND owner_id=? AND rel_path=?", (owner_id, filename))
+        conn.execute("DELETE FROM attempts WHERE owner_kind='season' AND owner_id=? AND episode=?", (owner_id, request.episode))
+        conn.execute("DELETE FROM episode_watch_state WHERE owner_kind='season' AND owner_id=? AND episode=?", (owner_id, request.episode))
+    from py_stremio.components.state.app_state import load_state, save_state
+
+    state = load_state(folder)
+    for name in removed:
+        state.items.pop(name, None)
+    for mapping in (state.failed_items, state.in_progress, state.started, state.preflight_indeterminate):
+        for key in list(mapping):
+            if key == f"episode_{request.episode}" or key.startswith(f"episode_{request.episode}."):
+                mapping.pop(key, None)
+    save_state(folder, state)
+    return {"removed": removed, "episode": request.episode}
 
 
 @app.get("/api/news")
@@ -1037,7 +1157,7 @@ def _store_download_progress(name: str, event: dict) -> None:
             }
 
 
-def _run_job(name: str) -> None:
+def _run_job(name: str, library_item: dict | None = None) -> None:
     from py_stremio.storage.catalog import record_job_run
 
     started = datetime.now(timezone.utc).isoformat()
@@ -1117,17 +1237,48 @@ def _run_job(name: str) -> None:
                 )
             _publish_download_report(name, report)
         elif name == "download-quick":
-            _publish_job_output(name, "Scanning existing library folders before download")
+            _publish_job_output(name, "Preparing the requested download")
             from py_stremio.components.reports.output_writer import suppress_all_output
+
+            folders = None
+            if library_item is not None:
+                from py_stremio.storage.db import fetchone
+                from py_stremio.components.library.library_scanner import FolderType, ScannedFolder
+
+                kind = library_item["kind"]
+                table = "seasons" if kind == "season" else "movies"
+                season_column = ", season" if kind == "season" else ""
+                row = fetchone(f"SELECT rel_path, enabled{season_column} FROM {table} WHERE id=?", (library_item["id"],))
+                if row is None:
+                    raise ValueError("Library item no longer exists")
+                if not row["enabled"]:
+                    raise ValueError("This library item is disabled")
+                root = settings.ROOT_FOLDER.resolve()
+                folder_path = (root / row["rel_path"]).resolve()
+                if not folder_path.is_relative_to(root):
+                    raise ValueError("Library folder is outside the configured media root")
+                if not folder_path.is_dir():
+                    raise ValueError("Library folder is missing from disk")
+                folder_type = FolderType.SERIES if kind == "season" else FolderType.MOVIES
+                folders = [ScannedFolder(
+                    path=folder_path,
+                    folder_type=folder_type,
+                    parent_folder=folder_path.parent,
+                    season_number=int(row["season"]) if kind == "season" else None,
+                )]
+                _publish_job_output(name, f"Downloading selected {kind} only: {folder_path.name}")
 
             with suppress_all_output():
                 report = service.downloader.run(
+                    folders=folders,
                     quiet=True,
                     max_workers=settings.DOWNLOAD_THREADS,
                     progress_callback=lambda event: _store_download_progress(name, event),
                     terminal_output=False,
                     clear_shutdown_flag=False,
                     catalog_progress_callback=lambda message: _publish_job_output(name, message),
+                    selected_addon=(library_item or {}).get("addon_url"),
+                    selected_episode=(library_item or {}).get("episode"),
                 )
             _publish_download_report(name, report)
         elif name == "validate-addons":
@@ -1185,6 +1336,115 @@ def _schedule_calendar_refresh() -> None:
             "started_at": datetime.now(timezone.utc).isoformat(),
         }
     threading.Thread(target=_run_job, args=("calendar-refresh",), name="py-stremio-calendar", daemon=True).start()
+
+
+def _queue_library_download(background_tasks: BackgroundTasks, item_data: dict) -> dict:
+    with _job_lock:
+        redownload_active = any(key.startswith("redownload:") for key in _active_jobs)
+        download_active = any(key in _active_jobs for key in ("download", "download-quick"))
+        if "download-quick" in _active_jobs or redownload_active or download_active:
+            raise HTTPException(status_code=409, detail="A download job is already running")
+        from py_stremio.utils.cancellation import clear_shutdown
+
+        clear_shutdown()
+        _active_jobs["download-quick"] = {
+            "job": "download-quick",
+            "status": "queued",
+            "started_at": datetime.now(timezone.utc).isoformat(),
+            "output": [],
+            "progress": {},
+            "library_item": item_data,
+        }
+    background_tasks.add_task(_run_job, "download-quick", item_data)
+    return {"job": "download-quick", "status": "queued", "library_item": item_data}
+
+
+@app.post("/api/library/{kind}/{item_id}/download", status_code=202)
+def start_library_item_download(
+    kind: Literal["season", "movie"],
+    item_id: int,
+    background_tasks: BackgroundTasks,
+    request: LibraryDownloadRequest | None = None,
+    authorization: str | None = Header(default=None),
+) -> dict:
+    _authorize(authorization)
+    from py_stremio.storage.db import fetchone
+
+    table = "seasons" if kind == "season" else "movies"
+    row = fetchone(f"SELECT id, enabled FROM {table} WHERE id=?", (item_id,))
+    if row is None:
+        raise HTTPException(status_code=404, detail="Library item not found")
+    if not row["enabled"]:
+        raise HTTPException(status_code=409, detail="This library item is disabled")
+    addon_url = request.addon_url if request else None
+    if addon_url:
+        from py_stremio.components.stremio.stremio_url import normalize_manifest_url
+
+        addon_url = normalize_manifest_url(addon_url)
+        from py_stremio.components.addons.manager import create_addon_manager
+        from py_stremio.components.addons.manager import _addon_url
+
+        configured = {_addon_url(addon) for addon in create_addon_manager().addons}
+        if addon_url not in configured:
+            raise HTTPException(status_code=400, detail="Selected source is not a configured addon")
+    if request and request.episode is not None and kind != "season":
+        raise HTTPException(status_code=400, detail="Episode selection only applies to seasons")
+    return _queue_library_download(background_tasks, {"kind": kind, "id": item_id, "addon_url": addon_url, "episode": request.episode if request else None})
+
+
+@app.get("/api/library/{kind}/{item_id}/sources")
+def library_item_sources(
+    kind: Literal["season", "movie"],
+    item_id: int,
+    episode: int | None = Query(default=None, ge=1),
+    authorization: str | None = Header(default=None),
+) -> dict:
+    _authorize(authorization)
+    from py_stremio.storage.db import fetchone
+    from py_stremio.components.addons.factory import create_addon_manager
+    from py_stremio.components.addons.manager import _addon_url
+    from py_stremio.components.stremio.stremio_ids import build_stremio_id
+
+    if kind == "season":
+        row = fetchone(
+            "SELECT series.title AS title, series.imdb_id AS imdb_id, seasons.season AS season FROM seasons JOIN series ON series.id=seasons.series_id WHERE seasons.id=?",
+            (item_id,),
+        )
+        if row is None:
+            raise HTTPException(status_code=404, detail="Library item not found")
+        if episode is None:
+            raise HTTPException(status_code=400, detail="An episode number is required for a season source search")
+        kind_name = "series"
+        stremio_id = build_stremio_id(row["imdb_id"], row["title"], row["season"], episode)
+    else:
+        row = fetchone("SELECT title, imdb_id FROM movies WHERE id=?", (item_id,))
+        if row is None:
+            raise HTTPException(status_code=404, detail="Library item not found")
+        kind_name = "movie"
+        stremio_id = build_stremio_id(row["imdb_id"], row["title"], None, None)
+
+    manager = create_addon_manager()
+    names = {_addon_url(addon): addon.name for addon in manager.addons}
+    streams, _ = manager.search_all_addons_and_collect_working(kind_name, stremio_id)
+    grouped: dict[str, list] = {}
+    for stream in streams:
+        if stream.addon_url:
+            grouped.setdefault(stream.addon_url, []).append(stream)
+    sources = []
+    for addon_url, addon_streams in grouped.items():
+        sources.append({
+            "addon_url": addon_url,
+            "name": names.get(addon_url, addon_streams[0].addon_name or "Addon"),
+            "streams": [{
+                "name": stream.name,
+                "title": stream.title or stream.filename or "Stream",
+                "quality": stream.name or "Source stream",
+                "seeders": stream.seeders,
+                "audio_tracks": stream.audio_tracks or [],
+                "subtitle_tracks": stream.subtitle_tracks or [],
+            } for stream in addon_streams],
+        })
+    return {"sources": sources}
 
 
 @app.post("/api/jobs/{name}", status_code=202)

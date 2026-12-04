@@ -5,6 +5,7 @@ import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
+from pathlib import Path
 from typing import Any
 
 from py_stremio.components.configs.app_settings import settings
@@ -94,6 +95,8 @@ class DownloadService:
         terminal_output: bool = True,
         clear_shutdown_flag: bool = True,
         catalog_progress_callback=None,
+        selected_addon: str | None = None,
+        selected_episode: int | None = None,
     ) -> ReportData:
         """Download missing items for folders and return a report."""
         if clear_shutdown_flag:
@@ -136,17 +139,15 @@ class DownloadService:
         total_failed = 0
         processed = 0
         skipped = 0
-        catalog_synced = False
 
-        def sync_catalog_inventory() -> bool:
+        def sync_catalog_inventory(folders_to_sync: list[ScannedFolder]) -> bool:
             if settings.DRY_RUN:
                 return True
             try:
                 from py_stremio.services.library_catalog import sync_catalog_from_folders
 
-                current_folders = self.scanner.scan(warn_about_ignored_subfolders=False)
                 sync_catalog_from_folders(
-                    current_folders,
+                    folders_to_sync,
                     progress_callback=catalog_progress_callback,
                     remove_missing=False,
                 )
@@ -236,6 +237,8 @@ class DownloadService:
                 worker_semaphore=dynamic_limit,
                 live_configs=live_configs,
                 workers_ref=workers_ref,
+                selected_addon=selected_addon,
+                selected_episode=selected_episode,
             )
 
         def record_result(folder: ScannedFolder, result: dict[str, Any]) -> None:
@@ -310,7 +313,15 @@ class DownloadService:
                     folder, result = process_folder(folder)
                     record_result(folder, result)
 
-            catalog_synced = sync_catalog_inventory()
+            if not shutdown_requested():
+                downloaded_paths = {
+                    Path(item["path"]).resolve()
+                    for item in report_folders
+                    if item.get("downloaded_count", 0) > 0
+                }
+                downloaded_folders = [folder for folder in folders if folder.path.resolve() in downloaded_paths]
+                if downloaded_folders:
+                    sync_catalog_inventory(downloaded_folders)
 
             report = ReportData(
                 timestamp=datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
@@ -330,8 +341,6 @@ class DownloadService:
                 send_email_report(report)
             return report
         finally:
-            if not catalog_synced:
-                sync_catalog_inventory()
             from py_stremio.services.session_controls import unregister_download_ui
 
             unregister_download_ui(ui)
@@ -401,6 +410,8 @@ class DownloadService:
         worker_semaphore: threading.Semaphore | DynamicLimit | None = None,
         live_configs: list | None = None,
         workers_ref: list[int] | None = None,
+        selected_addon: str | None = None,
+        selected_episode: int | None = None,
     ) -> dict[str, Any]:
         processor = process_series if folder.folder_type == FolderType.SERIES else process_movies
         signature = inspect.signature(processor).parameters
@@ -419,6 +430,10 @@ class DownloadService:
             kwargs["live_configs"] = live_configs
         if workers_ref is not None and "workers_ref" in signature:
             kwargs["workers_ref"] = workers_ref
+        if selected_addon and "selected_addon" in signature:
+            kwargs["selected_addon"] = selected_addon
+        if selected_episode and "force_episode" in signature:
+            kwargs["force_episode"] = selected_episode
         if quiet:
             with suppress_current_thread_output():
                 return processor(folder.path, **kwargs)
