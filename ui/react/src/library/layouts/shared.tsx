@@ -106,12 +106,12 @@ export function FeaturedCard({ item, style = 'poster' }: { item: FeaturedTitle; 
   return <MediaCard title={item.title} style={style} eyebrow={item.label} detail={item.detail} posterUrl={item.posterUrl} backdropUrl={item.backdropUrl} onOpen={item.onOpen} />
 }
 
-function MediaArtwork({ src, title }: { src?: string | null; title: string }) {
+function MediaArtwork({ src, title, priority = false }: { src?: string | null; title: string; priority?: boolean }) {
   const [loaded, setLoaded] = useState(false)
   const [failed, setFailed] = useState(!src)
   return <>
     {src && !loaded && !failed && <Skeleton className="media-art-skeleton" aria-hidden="true" />}
-    {src && !failed && <img className={`media-art-image${loaded ? ' media-art-image--loaded' : ''}`} src={src} alt="" loading="lazy" onLoad={() => setLoaded(true)} onError={() => setFailed(true)} />}
+    {src && !failed && <img className={`media-art-image${loaded ? ' media-art-image--loaded' : ''}`} src={src} alt="" loading={priority ? 'eager' : 'lazy'} fetchPriority={priority ? 'high' : 'auto'} onLoad={() => setLoaded(true)} onError={() => setFailed(true)} />}
     {failed && <span className="media-art-fallback" aria-hidden="true">{title.slice(0, 1).toUpperCase()}<small>Artwork unavailable</small></span>}
   </>
 }
@@ -130,7 +130,7 @@ export function FeaturedHero({ item, items, index, variant, onPrevious, onNext, 
   const paginationItems = items.slice(paginationStart, paginationStart + 7)
   const backdrop = current.backdropUrl || current.posterUrl
   return <section className={`platform-hero platform-hero--${variant}`} aria-roledescription="carousel" aria-label="Featured library titles">
-    {backdrop && <MediaArtwork key={backdrop} src={backdrop} title={current.title} />}
+    {backdrop && <MediaArtwork key={backdrop} src={backdrop} title={current.title} priority />}
     <span className="platform-hero-shade" />
     <div className="platform-hero-copy">
       <Badge variant="outline">{current.kind === 'series' ? 'SERIES' : 'FILM'}</Badge>

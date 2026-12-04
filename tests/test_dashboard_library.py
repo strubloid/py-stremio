@@ -115,14 +115,14 @@ def test_season_episode_metadata_includes_titles_and_thumbnail_artwork(tmp_path,
             "title": "Out of the Past",
             "release_at": "2026-11-30T00:00:00+00:00",
             "upcoming": False,
-            "thumbnail_url": "/api/artwork/calendar/17?variant=thumbnail",
+            "thumbnail_url": "/api/artwork/calendar/17?variant=thumbnail&v=3",
         },
         {
             "episode": 6,
             "title": "Panic Attack",
             "release_at": "2030-12-07T00:00:00+00:00",
             "upcoming": True,
-            "thumbnail_url": "/api/artwork/calendar/18?variant=thumbnail",
+            "thumbnail_url": "/api/artwork/calendar/18?variant=thumbnail&v=3",
         },
     ]
     season_entry = next(entry for entry in library_response.json()["entries"] if entry["kind"] == "season")
@@ -162,8 +162,35 @@ def test_season_episode_endpoint_refreshes_stale_calendar_before_returning_upcom
         "title": "Panic Attack",
         "release_at": "2030-12-07T04:00:00+00:00",
         "upcoming": True,
-        "thumbnail_url": "/api/artwork/calendar/1?variant=thumbnail",
+        "thumbnail_url": "/api/artwork/calendar/1?variant=thumbnail&v=3",
     }]
+    close_connection()
+
+
+def test_calendar_returns_versioned_proxy_artwork_for_home_featured_titles(tmp_path, monkeypatch):
+    monkeypatch.setenv("PY_STREMIO_DB", str(tmp_path / "calendar-artwork.sqlite"))
+    monkeypatch.setenv("PY_STREMIO_API_TOKEN", "test-token")
+    monkeypatch.setattr("py_stremio.storage.compat._storage_backend", "sqlite")
+    monkeypatch.setattr("py_stremio.api.main._schedule_calendar_refresh", lambda: None)
+    close_connection()
+
+    with TestClient(app) as client:
+        series_id = get_or_create_series("The Circle", "series/The Circle", "tt9581768")
+        update_series_artwork(series_id, "https://images.metahub.space/poster/small/tt9581768/img")
+        get_or_create_season(series_id, 8, "series/The Circle/s08", {"episode_count": 9})
+        with transaction() as conn:
+            conn.execute(
+                """INSERT INTO calendar_episodes
+                   (id, series_id, season, episode, title, release_at, thumbnail_url)
+                   VALUES (43, ?, 8, 9, 'TBA', '2026-12-03T00:00:00+00:00', 'https://episodes.metahub.space/tt9581768/8/9/w780.jpg')""",
+                (series_id,),
+            )
+        response = client.get("/api/calendar?year=2026&month=12", headers={"Authorization": "Bearer test-token"})
+
+    assert response.status_code == 200
+    event = response.json()["events"][0]
+    assert event["poster_url"] == f"/api/artwork/series/{series_id}?v=3"
+    assert event["image_url"] == "/api/artwork/calendar/43?variant=thumbnail&v=3"
     close_connection()
 
 

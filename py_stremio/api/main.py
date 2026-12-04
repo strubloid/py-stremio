@@ -28,6 +28,7 @@ _job_lock = threading.Lock()
 _active_jobs: dict[str, dict] = {}
 _completed_job_output: dict[tuple[str, str], list[dict]] = {}
 _ALLOWED_JOBS = ("configs", "download", "download-quick", "validate-addons", "discover-addons", "calendar-refresh")
+_ARTWORK_URL_VERSION = "3"
 _artwork_refresh_lock = threading.Lock()
 _artwork_refresh_running = False
 
@@ -222,8 +223,8 @@ def library(authorization: str | None = Header(default=None)) -> dict:
             "kind": "season", "id": row["id"], "title": row["series_title"],
             "series_id": row["series_id"],
             "season": row["season"], "imdb_id": row["imdb_id"],
-            "poster_url": f"/api/artwork/season/{row['id']}" if row["poster_url"] or row["series_poster_url"] else None,
-            "background_url": f"/api/artwork/series/{row['series_id']}?variant=background" if row["background_url"] else None,
+            "poster_url": f"/api/artwork/season/{row['id']}?v={_ARTWORK_URL_VERSION}" if row["poster_url"] or row["series_poster_url"] else None,
+            "background_url": f"/api/artwork/series/{row['series_id']}?variant=background&v={_ARTWORK_URL_VERSION}" if row["background_url"] else None,
             "downloaded": downloaded_count, "total": episode_total,
             "missing": missing, "enabled": bool(row["enabled"]),
             "season_watched": bool(row["watched"]),
@@ -240,8 +241,8 @@ def library(authorization: str | None = Header(default=None)) -> dict:
         entries.append({
             "kind": "movie", "id": row["id"], "title": row["title"],
             "imdb_id": row["imdb_id"], "downloaded": downloaded_count,
-            "poster_url": f"/api/artwork/movie/{row['id']}" if row["poster_url"] else None,
-            "background_url": f"/api/artwork/movie/{row['id']}?variant=background" if row["background_url"] else None,
+            "poster_url": f"/api/artwork/movie/{row['id']}?v={_ARTWORK_URL_VERSION}" if row["poster_url"] else None,
+            "background_url": f"/api/artwork/movie/{row['id']}?variant=background&v={_ARTWORK_URL_VERSION}" if row["background_url"] else None,
             "release_date": row["release_date"],
             "total": 1, "missing": max(0, 1 - downloaded_count),
             "watched": 0 in watched_by_owner.get(("movie", row["id"]), []),
@@ -306,7 +307,7 @@ def library_season_episodes(season_id: int, authorization: str | None = Header(d
         "title": row["title"],
         "release_at": row["release_at"],
         "upcoming": is_upcoming(row["release_at"]),
-        "thumbnail_url": f"/api/artwork/calendar/{row['id']}?variant=thumbnail" if row["thumbnail_url"] else None,
+        "thumbnail_url": f"/api/artwork/calendar/{row['id']}?variant=thumbnail&v={_ARTWORK_URL_VERSION}" if row["thumbnail_url"] else None,
     } for row in rows]}
 
 
@@ -1005,10 +1006,12 @@ def calendar(
 
     data = get_calendar_month(year, month)
     for event in data["events"]:
+        if event.get("poster_url"):
+            event["poster_url"] = f"/api/artwork/series/{event['series_id']}?v={_ARTWORK_URL_VERSION}"
         if event.get("thumbnail_url"):
-            event["image_url"] = f"/api/artwork/calendar/{event['id']}?variant=thumbnail"
+            event["image_url"] = f"/api/artwork/calendar/{event['id']}?variant=thumbnail&v={_ARTWORK_URL_VERSION}"
         elif event.get("poster_url"):
-            event["image_url"] = f"/api/artwork/series/{event['series_id']}"
+            event["image_url"] = f"/api/artwork/series/{event['series_id']}?v={_ARTWORK_URL_VERSION}"
         else:
             event["image_url"] = None
     if data["needs_refresh"]:
@@ -1054,9 +1057,9 @@ def spotlight(
             "id": row["series_id"],
             "series_id": row["series_id"],
             "title": row["title"],
-            "poster_url": f"/api/artwork/series/{row['series_id']}" if row["poster_url"] else None,
-            "background_url": f"/api/artwork/series/{row['series_id']}?variant=background" if row["background_url"] else None,
-            "episode_image_url": f"/api/artwork/calendar/{row['calendar_episode_id']}?variant=thumbnail" if row["thumbnail_url"] else None,
+            "poster_url": f"/api/artwork/series/{row['series_id']}?v={_ARTWORK_URL_VERSION}" if row["poster_url"] else None,
+            "background_url": f"/api/artwork/series/{row['series_id']}?variant=background&v={_ARTWORK_URL_VERSION}" if row["background_url"] else None,
+            "episode_image_url": f"/api/artwork/calendar/{row['calendar_episode_id']}?variant=thumbnail&v={_ARTWORK_URL_VERSION}" if row["thumbnail_url"] else None,
             "season": row["season"],
             "episode": row["episode"],
             "episode_title": row["episode_title"],
@@ -1072,8 +1075,8 @@ def spotlight(
         "kind": "movie",
         "id": row["id"],
         "title": row["title"],
-        "poster_url": f"/api/artwork/movie/{row['id']}" if row["poster_url"] else None,
-        "background_url": f"/api/artwork/movie/{row['id']}?variant=background" if row["background_url"] else None,
+        "poster_url": f"/api/artwork/movie/{row['id']}?v={_ARTWORK_URL_VERSION}" if row["poster_url"] else None,
+        "background_url": f"/api/artwork/movie/{row['id']}?variant=background&v={_ARTWORK_URL_VERSION}" if row["background_url"] else None,
         "release_at": row["release_date"],
     } for row in recent_movies)
     items.sort(key=lambda item: item["release_at"], reverse=True)
