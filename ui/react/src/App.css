@@ -200,6 +200,14 @@
 .browser-season-actions > div { display: flex; gap: 1px; }
 .browser-season-actions button { height: 26px; padding-inline: 7px; color: #c3c3c8; font-size: .58rem; }
 .episode-browser-list { min-height: 0; flex: 1; overflow-y: auto; overscroll-behavior-y: contain; scrollbar-color: #3d3e44 transparent; scrollbar-width: thin; }
+.series-detail-page .series-screen-layout { height: calc(100svh - 68px); min-height: 0; }
+.series-detail-page .series-episode-browser { min-height: 0; max-height: none; }
+.season-picker { display: grid; grid-template-columns: 32px minmax(0, 1fr) 32px; align-items: center; gap: 8px; margin-bottom: 7px; }
+.season-picker [data-slot="button"] { width: 32px; height: 32px; color: #c7c8ce; }
+.season-picker [data-slot="select-trigger"] { width: 100%; justify-content: center; background: #1a1b21; border-color: #303139; }
+.series-detail-page .series-story-copy { margin-top: clamp(20px, 5vh, 58px); }
+.series-detail-page .series-story-copy h1 { font-size: clamp(2.8rem, 5.1vw, 5.4rem); }
+.series-detail-page .series-story { padding-bottom: 4px; }
 .movie-story-copy h1 { max-width: 14ch; }
 .movie-story-copy .series-progress { width: 100%; max-width: none; }
 .movie-file-art { background: linear-gradient(145deg, #465661, #1a1d24); }
@@ -212,16 +220,42 @@
 .movie-browser-file strong { overflow: hidden; color: #e5e5e8; font-size: .7rem; text-overflow: ellipsis; white-space: nowrap; }
 .movie-browser-file small { color: #85868e; font-size: .62rem; }
 .movie-browser-file [data-slot="badge"] { font-size: .57rem; }
-.episode-browser-row { display: grid; width: 100%; min-height: 58px; grid-template-columns: 7px 1fr auto auto; justify-content: stretch; gap: 10px; padding: 7px 9px; color: #ebebed; border-bottom: 1px solid rgb(255 255 255 / 6%); border-radius: 4px; text-align: left; }
+.episode-browser-row { display: grid; width: 100%; min-height: 72px; grid-template-columns: 7px 90px minmax(0, 1fr) auto auto; justify-content: stretch; gap: 10px; padding: 7px 9px; color: #ebebed; border-bottom: 1px solid rgb(255 255 255 / 6%); border-radius: 4px; text-align: left; }
 .episode-browser-row:hover, .episode-browser-row--active { background: #23242b; }
+.episode-row-art { position: relative; display: grid; width: 90px; height: 54px; place-items: center; overflow: hidden; border-radius: 4px; background: linear-gradient(135deg, #263949, #151a24); }
+.episode-row-art img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.episode-row-art strong { position: relative; z-index: 1; color: white; font-size: .74rem; text-shadow: 0 1px 5px #000; }
 .episode-state { width: 6px; height: 6px; align-self: center; border-radius: 50%; background: #777881; }
 .episode-state--downloaded { background: #70b886; }
 .episode-state--failed { background: #d75460; }
 .episode-row-name { display: flex; min-width: 0; align-items: center; gap: 10px; }
 .episode-row-name strong { color: #999aa1; font-size: .64rem; font-variant-numeric: tabular-nums; }
-.episode-row-name span { overflow: hidden; color: #e1e1e4; font-size: .68rem; text-overflow: ellipsis; white-space: nowrap; }
+.episode-row-name > span { display: grid; min-width: 0; gap: 4px; overflow: hidden; color: #e1e1e4; font-size: .68rem; text-overflow: ellipsis; white-space: nowrap; }
+.episode-row-name small { color: #8f9099; font-size: .6rem; }
 .episode-watched-mark { color: #8ab89a; }
 .episode-queued { color: #d8c99e; font-size: .58rem; }
+.episode-upcoming-badge { color: #86e1a8; border-color: rgb(83 197 124 / 35%); background: rgb(46 130 75 / 18%); font-size: .52rem; }
+.series-episode-browser.is-source-picker { background: linear-gradient(155deg, rgb(19 48 82 / 97%), rgb(7 15 32 / 98%)); }
+.source-browser-heading { display: grid; grid-template-columns: 32px minmax(0, 1fr); align-items: center; gap: 8px; margin: -5px 0 12px; }
+.source-browser-heading [data-slot="button"] { width: 32px; height: 32px; color: #dbe5f5; }
+.source-browser-heading strong { overflow: hidden; color: #e8edf6; font-size: .74rem; text-overflow: ellipsis; white-space: nowrap; }
+.source-browser-heading > span { grid-column: 2; margin-top: -5px; color: #aabbd2; font-size: .61rem; }
+.source-browser-filter { margin-bottom: 10px; }
+.source-browser-filter [data-slot="select-trigger"] { width: 100%; height: 36px; border: 0; border-radius: 999px; background: rgb(255 255 255 / 7%); color: #e7edf7; }
+.source-browser-message { display: grid; min-height: 72px; place-items: center; margin: 0; color: #acbdd3; font-size: .72rem; text-align: center; }
+.episode-source-results { min-height: 0; flex: 1; overflow-y: auto; overscroll-behavior-y: contain; scrollbar-color: rgb(205 220 240 / 25%) transparent; scrollbar-width: thin; }
+.episode-source-group { padding-bottom: 4px; }
+.episode-source-group.is-selected { border-radius: 8px; background: rgb(255 255 255 / 4%); }
+.episode-source-provider { display: flex; align-items: center; gap: 8px; padding: 9px 8px 5px; color: #f0f3fa; }
+.episode-source-provider strong { overflow: hidden; font-size: .69rem; text-overflow: ellipsis; white-space: nowrap; }
+.episode-source-provider [data-slot="badge"] { color: #bfd0e7; border-color: rgb(255 255 255 / 18%); font-size: .57rem; }
+.episode-source-row { display: grid; grid-template-columns: minmax(0, 1fr) 34px; align-items: center; gap: 8px; padding: 9px 7px; border-radius: 7px; }
+.episode-source-row:hover { background: rgb(255 255 255 / 6%); }
+.episode-source-copy { display: grid; min-width: 0; gap: 4px; }
+.episode-source-copy strong { color: #f0f3fa; font-size: .68rem; }
+.episode-source-copy span { overflow-wrap: anywhere; color: #aabbd2; font-size: .62rem; line-height: 1.35; }
+.episode-source-copy small { color: #9aacc0; font-size: .58rem; line-height: 1.4; }
+.episode-source-row .episode-source-download { width: auto; height: 30px; padding-inline: 9px; border: 0; border-radius: 999px; background: rgb(255 255 255 / 9%); color: #e8edf6; font-size: .62rem; white-space: nowrap; }
 .browser-empty { display: grid; min-height: 120px; place-items: center; color: #96979e; font-size: .72rem; }
 .platform-layout { width: 100%; min-width: 0; padding-bottom: 32px; }
 .platform-heading { display: flex; align-items: end; justify-content: space-between; gap: 18px; margin: 28px 0 22px; }
@@ -351,7 +385,8 @@
 .plex-library-content--list .plex-title-grid { grid-template-columns: repeat(auto-fill, minmax(min(100%, 360px), 1fr)); gap: 8px; }
 .plex-library-content--list .media-card-caption { display: none; }
 @media (max-width: 1000px) {
-  .download-layout { grid-template-columns: minmax(245px, 290px) minmax(0, 1fr); }
+  .download-layout { grid-template-columns: minmax(225px, 265px) minmax(0, 1fr); }
+  .download-source-column { grid-column: 2; height: min(520px, calc(100svh - 330px)); }
   .source-card { grid-template-columns: 18px minmax(130px, 1fr) repeat(3, minmax(55px, .25fr)) 20px; gap: 8px; padding: 11px 9px; }
   .platform-hero-copy { width: min(560px, 68%); }
   .prime-discovery-top { grid-template-columns: minmax(0, 1fr) 285px; }
@@ -368,7 +403,8 @@
   .download-summary > div:first-child { grid-column: 1 / -1; }
   .download-summary .download-thread-control { grid-column: 1 / -1; padding: 12px 0 0; border-top: 1px solid #303139; border-left: 0; }
   .download-layout { grid-template-columns: minmax(0, 1fr); }
-  .download-queue-panel { min-height: 400px; }
+  .download-queue-panel { height: 400px; min-height: 0; }
+  .download-source-column { grid-column: auto; height: min(70svh, 620px); min-height: 320px; }
   .download-transfer-stats { grid-template-columns: repeat(2, 1fr); row-gap: 9px; }
   .source-card { grid-template-columns: 18px repeat(3, minmax(0, 1fr)) 22px; gap: 8px; }
   .source-main { grid-column: 2 / 5; }
@@ -479,7 +515,7 @@
 .movie-file-row small, .missing-file-note { color: #999aa1; font-size: .72rem; }
 .missing-file-note { margin-top: 14px; }
 .operations-page { max-width: 1200px; margin: 0 auto; padding-top: 34px; }
-.download-page { max-width: 1440px; margin: 0 auto; padding: 34px 0 60px; }
+.download-page { width: 100%; max-width: none; margin: 0 auto; padding: 24px 0 30px; }
 .download-page-tabs { display: flex; gap: 24px; margin: 20px 0 17px; border-bottom: 1px solid #292a31; }
 .download-page-tabs button { display: flex; align-items: center; gap: 8px; padding: 11px 3px; color: #9697a0; border-bottom: 2px solid transparent; background: transparent; font-size: .79rem; }
 .download-page-tabs button.is-active { color: #f4f4f6; border-color: #d7192d; }
@@ -504,9 +540,9 @@
 .download-thread-control > div { display: flex; align-items: center; gap: 7px; }
 .download-thread-control > div > strong { min-width: 20px; color: #fff; font-size: .82rem; text-align: center; }
 .download-thread-control [data-slot="button"] { width: 27px; height: 27px; }
-.download-layout { display: grid; grid-template-columns: minmax(270px, 340px) minmax(0, 1fr); align-items: start; gap: 17px; }
+.download-layout { display: grid; grid-template-columns: minmax(250px, 290px) minmax(320px, .9fr) minmax(360px, 1.1fr); align-items: start; gap: 14px; min-width: 0; }
 .download-queue-panel, .download-current-panel, .download-sources-panel { min-width: 0; border: 1px solid #292a31; border-radius: 9px; background: #121317; }
-.download-queue-panel { display: flex; min-height: 650px; flex-direction: column; overflow: hidden; }
+.download-queue-panel { display: flex; height: min(650px, calc(100svh - 330px)); min-height: 340px; flex-direction: column; overflow: hidden; }
 .download-panel-heading { display: flex; align-items: center; justify-content: space-between; gap: 15px; padding: 16px 17px; }
 .download-panel-heading > div:first-child { display: flex; align-items: center; gap: 9px; }
 .download-panel-heading h2 { margin: 0; color: #f4f4f6; font-size: .97rem; font-weight: 650; }
@@ -532,7 +568,18 @@
 .download-queue-empty { padding: 18px; color: #898a93; font-size: .75rem; text-align: center; }
 .queue-footer { display: flex; align-items: center; gap: 8px; padding: 14px; color: #84858e; border-top: 1px solid #292a30; font-size: .65rem; }
 .queue-footer strong { margin-left: auto; color: #cacbd0; font-weight: 550; }
-.download-detail-column { display: grid; gap: 17px; }
+.download-detail-column { display: grid; min-width: 0; gap: 17px; }
+.download-source-column { display: flex; min-width: 0; height: min(650px, calc(100svh - 330px)); min-height: 340px; flex-direction: column; gap: 12px; padding: 16px; overflow: hidden; border: 1px solid #292a31; border-radius: 9px; background: #121317; }
+.download-source-column-heading { display: grid; gap: 5px; }
+.download-source-column-heading .download-eyebrow { margin-bottom: 2px; color: #b39dff; }
+.download-source-column-heading h2 { margin: 0; overflow: hidden; color: #f4f4f6; font-size: 1rem; font-weight: 620; text-overflow: ellipsis; white-space: nowrap; }
+.download-source-column-heading > p:last-child { margin: 0; color: #9899a2; font-size: .68rem; }
+.download-source-column > .download-episode-select { max-width: none; }
+.download-source-column > .download-source-list { min-height: 0; max-height: none; flex: 1; }
+.download-source-column .download-source-list-heading { align-items: flex-start; flex-direction: column; }
+.download-source-column .download-source-list-controls { width: 100%; flex-wrap: wrap; justify-content: space-between; }
+.download-source-column .download-source-list-controls [data-slot="select-trigger"] { max-width: min(230px, 62%); }
+.download-source-column > .source-note { margin-top: auto; }
 .download-current-panel, .download-sources-panel { padding: 18px; }
 .download-current-panel .download-panel-heading { padding: 0; }
 .download-live-label { display: flex; align-items: center; gap: 7px; margin-bottom: 8px; color: #65d39d; font-size: .58rem; font-weight: 700; letter-spacing: .12em; }
@@ -557,7 +604,7 @@
 .download-run-mode .source-main > small { white-space: normal; }
 .download-items-panel { min-height: 260px; }
 .download-items-list { display: grid; gap: 8px; }
-.download-selected-item { display: grid; max-width: 720px; gap: 21px; padding: 12px 5px 5px; }
+.download-selected-item { display: grid; max-width: 100%; gap: 14px; padding: 10px 5px 5px; }
 .download-selected-heading { display: flex; align-items: start; gap: 13px; }
 .download-selected-heading > .download-queue-status { width: 30px; height: 30px; flex: 0 0 auto; border: 1px solid #34353d; border-radius: 8px; background: #1a1b21; }
 .download-selected-heading > div { min-width: 0; }
@@ -574,14 +621,17 @@
 .download-selected-progress [data-slot="progress-indicator"] { background: #d7192d; }
 .download-selected-actions { display: flex; flex-wrap: wrap; gap: 9px; }
 .download-selected-note { margin: -8px 0 0; color: #a1a2aa; font-size: .67rem; line-height: 1.6; }
-.download-source-picker { display: grid; gap: 17px; }
+.download-source-picker { display: grid; gap: 12px; }
 .download-language-summary { display: flex; flex-wrap: wrap; gap: 10px; color: #999aa3; font-size: .68rem; }
 .download-language-summary > span { display: flex; flex-wrap: wrap; gap: 6px; padding: 9px 11px; border: 1px solid #292a31; border-radius: 6px; background: #17181d; }
 .download-language-summary strong { color: #e8e8eb; font-weight: 550; }
 .download-episode-select { display: grid; max-width: 320px; gap: 7px; color: #b8b9c1; font-size: .68rem; }
 .download-episode-select [data-slot="select-trigger"] { background: #1a1b20; border-color: #34353d; }
-.download-source-list { display: grid; gap: 9px; }
-.download-source-list-heading { display: flex; justify-content: space-between; gap: 10px; color: #f0f0f2; font-size: .8rem; }
+.download-source-list { display: grid; max-height: min(40svh, 440px); gap: 9px; overflow-y: auto; overscroll-behavior-y: contain; scrollbar-color: #3d3e44 transparent; scrollbar-width: thin; }
+.download-source-list-heading { position: sticky; z-index: 2; top: 0; display: flex; align-items: center; justify-content: space-between; gap: 10px; padding-block: 3px; color: #f0f0f2; background: #121317; font-size: .8rem; }
+.download-source-list-controls { display: flex; min-width: 0; align-items: center; gap: 10px; }
+.download-source-list-controls [data-slot="select-trigger"] { max-width: min(280px, 35vw); min-height: 30px; background: #1a1b20; border-color: #34353d; font-size: .68rem; }
+.download-source-list-controls > span { flex: 0 0 auto; color: #9697a0; font-size: .66rem; }
 .download-source-list-heading span { color: #9697a0; font-size: .66rem; }
 .download-source-empty { margin: 0; padding: 18px; color: #a1a2aa; border: 1px solid #292a31; border-radius: 7px; text-align: center; font-size: .72rem; }
 .download-source-group { overflow: hidden; border: 1px solid #292a31; border-radius: 7px; background: #17181d; }
@@ -974,6 +1024,7 @@
   .agenda-event { grid-template-columns: 100px minmax(0, 1fr); }
   .agenda-event > img { width: 100px; height: 58px; }
   .series-screen-layout { grid-template-columns: minmax(0, 1fr) minmax(340px, 42%); gap: 18px; }
+  .series-detail-page .series-screen-layout { height: auto; min-height: calc(100svh - 68px); }
   .selected-episode-card { grid-template-columns: 105px minmax(0, 1fr); gap: 12px; }
   .selected-episode-art { height: 92px; }
 }
@@ -1018,11 +1069,24 @@
   .series-episode-browser { min-height: 550px; max-height: none; }
 }
 
+@media (max-width: 720px) {
+  .series-detail-page .series-screen-layout { grid-template-columns: minmax(0, 1fr); }
+}
+
+@media (max-height: 760px) and (min-width: 721px) {
+  .series-detail-page .series-screen-layout { gap: 24px; padding-block: 12px 18px; }
+  .series-detail-page .series-story-copy { margin-top: 16px; }
+  .series-detail-page .selected-episode-card { padding: 10px; }
+  .series-detail-page .series-episode-browser { padding: 12px; }
+  .series-detail-page .episode-browser-row { min-height: 46px; }
+}
+
 @media (max-width: 460px) {
   .selected-episode-card { grid-template-columns: minmax(0, 1fr); }
   .selected-episode-art { height: 130px; }
   .browser-season-actions { align-items: start; flex-direction: column; }
-  .episode-browser-row { grid-template-columns: 7px 1fr auto; }
+  .episode-browser-row { grid-template-columns: 7px 64px minmax(0, 1fr) auto; gap: 7px; }
+  .episode-row-art { width: 64px; height: 42px; }
 }
 
 .news-page { max-width: 1080px; margin-inline: auto; padding-top: 38px; }

@@ -1,4 +1,6 @@
 """Dashboard library and watch-state API behavior."""
+from datetime import datetime, timezone
+
 from fastapi.testclient import TestClient
 
 from py_stremio.api.main import app
@@ -69,6 +71,99 @@ def test_news_lists_unwatched_downloads_until_they_are_marked_watched(tmp_path, 
         assert [(item["kind"], item["episode"]) for item in response.json()["items"]] == [
             ("movie", 0), ("season", 2), ("season", 3),
         ]
+    close_connection()
+
+
+def test_season_episode_metadata_includes_titles_and_thumbnail_artwork(tmp_path, monkeypatch):
+    monkeypatch.setenv("PY_STREMIO_DB", str(tmp_path / "episode-artwork.sqlite"))
+    monkeypatch.setenv("PY_STREMIO_API_TOKEN", "test-token")
+    monkeypatch.setattr("py_stremio.storage.compat._storage_backend", "sqlite")
+    monkeypatch.setattr("py_stremio.api.main._schedule_artwork_refresh", lambda: None)
+    close_connection()
+
+    with TestClient(app) as client:
+        series_id = get_or_create_series("Dexter", "series/Dexter", "tt1234567")
+        season_id = get_or_create_season(series_id, 2, "series/Dexter/s02", {
+            "episode_count": 5,
+            "available_episodes": [1, 2, 3, 4, 5],
+        })
+        with transaction() as conn:
+            conn.execute(
+                """INSERT INTO calendar_episodes
+                   (id, series_id, season, episode, title, overview, release_at, thumbnail_url)
+                   VALUES (17, ?, 2, 5, 'Out of the Past', 'Episode overview', ?, 'https://images.example/episode.jpg')""",
+                (series_id, "2026-11-30T00:00:00+00:00"),
+            )
+            conn.execute(
+                """INSERT INTO calendar_episodes
+                   (id, series_id, season, episode, title, overview, release_at, thumbnail_url)
+                   VALUES (18, ?, 2, 6, 'Panic Attack', 'Upcoming episode', ?, 'https://images.example/upcoming.jpg')""",
+                (series_id, "2030-12-07T00:00:00+00:00"),
+            )
+            conn.execute(
+                "INSERT INTO calendar_sync (series_id, refreshed_at) VALUES (?, ?)",
+                (series_id, datetime.now(timezone.utc).isoformat()),
+            )
+
+        response = client.get(f"/api/library/season/{season_id}/episodes", headers={"Authorization": "Bearer test-token"})
+        library_response = client.get("/api/library", headers={"Authorization": "Bearer test-token"})
+
+    assert response.status_code == 200
+    assert response.json()["episodes"] == [
+        {
+            "episode": 5,
+            "title": "Out of the Past",
+            "release_at": "2026-11-30T00:00:00+00:00",
+            "upcoming": False,
+            "thumbnail_url": "/api/artwork/calendar/17?variant=thumbnail",
+        },
+        {
+            "episode": 6,
+            "title": "Panic Attack",
+            "release_at": "2030-12-07T00:00:00+00:00",
+            "upcoming": True,
+            "thumbnail_url": "/api/artwork/calendar/18?variant=thumbnail",
+        },
+    ]
+    season_entry = next(entry for entry in library_response.json()["entries"] if entry["kind"] == "season")
+    assert season_entry["total"] == 5
+    assert season_entry["catalog_total"] == 6
+    assert season_entry["episode_numbers"] == [1, 2, 3, 4, 5, 6]
+    assert season_entry["upcoming_episodes"] == [6]
+    close_connection()
+
+
+def test_season_episode_endpoint_refreshes_stale_calendar_before_returning_upcoming(tmp_path, monkeypatch):
+    monkeypatch.setenv("PY_STREMIO_DB", str(tmp_path / "stale-calendar.sqlite"))
+    monkeypatch.setenv("PY_STREMIO_API_TOKEN", "test-token")
+    monkeypatch.setattr("py_stremio.storage.compat._storage_backend", "sqlite")
+    monkeypatch.setattr("py_stremio.api.main._schedule_artwork_refresh", lambda: None)
+    monkeypatch.setattr("py_stremio.services.calendar.get_series_calendar_episodes", lambda _imdb: [{
+        "season": 2,
+        "episode": 6,
+        "title": "Panic Attack",
+        "overview": None,
+        "release_at": "2030-12-07T04:00:00+00:00",
+        "thumbnail_url": "https://images.example/upcoming.jpg",
+    }])
+    close_connection()
+
+    with TestClient(app) as client:
+        series_id = get_or_create_series("Dexter", "series/Dexter", "tt1234567")
+        season_id = get_or_create_season(series_id, 2, "series/Dexter/s02", {
+            "episode_count": 5,
+            "available_episodes": [1, 2, 3, 4, 5],
+        })
+        response = client.get(f"/api/library/season/{season_id}/episodes", headers={"Authorization": "Bearer test-token"})
+
+    assert response.status_code == 200
+    assert response.json()["episodes"] == [{
+        "episode": 6,
+        "title": "Panic Attack",
+        "release_at": "2030-12-07T04:00:00+00:00",
+        "upcoming": True,
+        "thumbnail_url": "/api/artwork/calendar/1?variant=thumbnail",
+    }]
     close_connection()
 
 

@@ -294,6 +294,7 @@ def validate_and_update(
     filepath: str | None = None,
     *,
     quiet: bool = False,
+    track_status: bool = False,
 ) -> tuple[int, int]:
     """Validate all addon URLs and remove failing ones from the file.
 
@@ -313,7 +314,7 @@ def validate_and_update(
 
     from py_stremio.storage.compat import use_sqlite
 
-    if use_sqlite():
+    if use_sqlite() or track_status:
         from py_stremio.storage.db import init_db
         from py_stremio.storage.repositories import AddonRepo
 

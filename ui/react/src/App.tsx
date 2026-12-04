@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Activity, ArrowDownToLine, Newspaper, Search, Settings2, Tv } from 'lucide-react'
+import { Activity, ArrowDownToLine, Newspaper, Search, Settings2, Trash2, Tv } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -52,7 +52,7 @@ type DownloadProgressSnapshot = {
 type JobRun = { id: number | string; job: string; started_at: string; status: string; detail?: string | null; output?: { message: string; timestamp: string; status?: string; item?: LibraryMetadataRow }[]; progress?: DownloadProgressSnapshot[] }
 type JobsResponse = { active: JobRun[]; history: JobRun[] }
 type ControlValues = { threads: number; speed_percent: number; allow_4k: boolean }
-type AddonHealth = { id: number; url: string; status: string; downloads_completed: number; last_tested_at: string | null }
+type AddonHealth = { id: number; url: string; status: string; downloads_completed: number; last_tested_at: string | null; last_error?: string | null }
 type ProgressEvent = DownloadProgressSnapshot & { id: number; message: string }
 type JobOutputLine = { id: number; message: string; timestamp: string; status?: string; item?: LibraryMetadataRow }
 
@@ -68,6 +68,7 @@ export function App() {
   const [controls, setControls] = useState<ControlValues | null>(null)
   const [settings, setSettings] = useState<SettingsValues | null>(null)
   const [savingSettings, setSavingSettings] = useState(false)
+  const [removingAddonId, setRemovingAddonId] = useState<number | null>(null)
   const [savingLayout, setSavingLayout] = useState(false)
   const [layoutMenuOpen, setLayoutMenuOpen] = useState(false)
   const [calendar, setCalendar] = useState<CalendarData | null>(null)
@@ -421,8 +422,8 @@ export function App() {
       item.poster_url ||= entry.poster_url
       item.background_url ||= entry.background_url
       item.downloaded += entry.downloaded
-      item.total += entry.total
-      item.missing += entry.missing
+      item.total += entry.catalog_total ?? entry.total
+      item.missing += Math.max(0, (entry.catalog_total ?? entry.total) - entry.downloaded)
       const watched = new Set(entry.watched_episodes ?? [])
       item.unwatchedDownloaded += (entry.downloaded_episodes ?? []).filter((episode) => !watched.has(episode)).length
       grouped.set(id, item)
@@ -746,7 +747,23 @@ export function App() {
     }
   }
 
-  const runJob = useCallback(async (name: 'configs' | 'download' | 'download-quick' | 'calendar-refresh', libraryItem?: Pick<LibraryEntry, 'kind' | 'id' | 'title'>, addonUrl?: string, episode?: number) => {
+  const removeAddon = async (addonId: number) => {
+    setRemovingAddonId(addonId)
+    const headers = new Headers()
+    if (token) headers.set('Authorization', `Bearer ${token}`)
+    try {
+      const response = await fetch(`/api/addons/${addonId}`, { method: 'DELETE', headers })
+      if (!response.ok) throw new Error('Could not remove this failed add-on.')
+      setAddons((current) => current.map((addon) => addon.id === addonId ? { ...addon, status: 'disabled' } : addon))
+      setError(null)
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : 'Could not remove this failed add-on.')
+    } finally {
+      setRemovingAddonId(null)
+    }
+  }
+
+  const runJob = useCallback(async (name: 'configs' | 'download' | 'download-quick' | 'validate-addons' | 'calendar-refresh', libraryItem?: Pick<LibraryEntry, 'kind' | 'id' | 'title'>, addonUrl?: string, episode?: number) => {
     setBusyAction(name)
     if (name === 'configs' || name === 'download' || name === 'download-quick') {
       setEvents([])
@@ -947,11 +964,13 @@ export function App() {
             history={detailOwner?.kind === 'season' ? history : null}
             loading={detailLoading && detailOwner?.kind === 'season'}
             busyEpisode={busyAction?.startsWith(`season-${selectedSeasonId}-`) ? Number(busyAction.split('-').at(-1)) : null}
+            sourceDownloadBusy={busyAction === 'download-quick' || Boolean(jobs?.active.some((job) => job.job === 'download' || job.job === 'download-quick'))}
             initialEpisode={focusedEpisode}
             onBack={() => { window.history.pushState({}, '', '/series'); setSelectedSeriesId(null); setSelectedSeasonId(null); setDetailOwner(null) }}
             onSelectSeason={selectSeason}
             onSetWatched={(episodes, watched) => selectedSeason && void setWatched({ id: selectedSeason.id, kind: 'season' }, episodes, watched)}
             onRedownload={(season, episode) => void redownload({ id: season.id, kind: 'season' }, episode)}
+            onDownloadFromSource={(season, episode, addonUrl) => void runJob('download-quick', { kind: 'season', id: season.id, title: selectedSeries.title }, addonUrl, episode)}
             onDeleteFile={(season, episode) => void deleteEpisodeFile(season, episode)}
           /> : <LibraryHome section="series" series={series} movies={movies} spotlight={spotlight} search={search} layout={settings?.library_layout ?? 'stremio'} onOpenSeries={openSeries} onOpenMovie={openMovie} onOpenSpotlight={openSpotlight} onRefreshSpotlight={() => void runJob('calendar-refresh')} />
             : section === 'movies' ? selectedMovie ? <MovieDetail
@@ -983,7 +1002,7 @@ export function App() {
                 onSelectDate={setCalendarDate}
                 onRefresh={refreshCalendar}
               /> : section === 'settings' ? settings ? <SettingsPage settings={settings} saving={savingSettings} savingLayout={savingLayout} onSave={updateSettings} onLayoutChange={updateLayout} /> : <LoadingLibrary />
-                : <OperationsPanel jobs={jobs} addons={addons} events={events} controls={controls} updateControls={updateControls} runJob={runJob} busyAction={busyAction} />}
+                : <OperationsPanel jobs={jobs} addons={addons} events={events} controls={controls} updateControls={updateControls} runJob={runJob} busyAction={busyAction} removingAddonId={removingAddonId} onRemoveAddon={(addonId) => void removeAddon(addonId)} />}
       </main>
     </div>
   )
@@ -1001,23 +1020,31 @@ function OperationsPanel({
   updateControls,
   runJob,
   busyAction,
+  removingAddonId,
+  onRemoveAddon,
 }: {
   jobs: JobsResponse | null
   addons: AddonHealth[]
   events: ProgressEvent[]
   controls: ControlValues | null
   updateControls: (values: Partial<ControlValues>) => void
-  runJob: (name: 'configs' | 'download') => void
+  runJob: (name: 'configs' | 'download' | 'validate-addons') => void
   busyAction: string | null
+  removingAddonId: number | null
+  onRemoveAddon: (addonId: number) => void
 }) {
+  const failedAddons = addons.filter((addon) => addon.status === 'failed')
+  const workingAddons = addons.filter((addon) => addon.status === 'working')
+  const validatingAddons = jobs?.active.some((job) => job.job === 'validate-addons') ?? false
   return <section className="operations-page">
     <div className="browse-heading"><span className="browse-heading-icon"><Activity size={18} /></span><h1>Activity</h1></div>
-    <div className="operations-actions"><Button variant="outline" onClick={() => void runJob('configs')} disabled={busyAction !== null}>Refresh library</Button><Button onClick={() => void runJob('download')} disabled={busyAction !== null}>Download missing</Button></div>
+    <div className="operations-actions"><Button variant="outline" onClick={() => void runJob('configs')} disabled={busyAction !== null}>Refresh library</Button><Button variant="outline" onClick={() => void runJob('validate-addons')} disabled={busyAction !== null || validatingAddons}>{validatingAddons ? 'Validating add-ons…' : 'Validate add-ons'}</Button><Button onClick={() => void runJob('download')} disabled={busyAction !== null}>Download missing</Button></div>
     {controls && <section className="operation-block"><div className="section-title-line"><div><h2>Active download</h2><p>Changes apply to the running session.</p></div></div><div className="live-control-row"><div className="control-pair"><span>Workers</span><Button variant="outline" size="icon-sm" aria-label="Decrease workers" onClick={() => void updateControls({ threads: Math.max(1, controls.threads - 1) })}>−</Button><strong>{controls.threads}</strong><Button variant="outline" size="icon-sm" aria-label="Increase workers" onClick={() => void updateControls({ threads: Math.min(16, controls.threads + 1) })}>+</Button></div><div className="control-pair"><span>Speed</span><Button variant="outline" size="icon-sm" aria-label="Decrease speed" onClick={() => void updateControls({ speed_percent: Math.max(1, controls.speed_percent - 5) })}>−</Button><strong>{controls.speed_percent}%</strong><Button variant="outline" size="icon-sm" aria-label="Increase speed" onClick={() => void updateControls({ speed_percent: Math.min(100, controls.speed_percent + 5) })}>+</Button></div><Button variant={controls.allow_4k ? 'default' : 'outline'} onClick={() => void updateControls({ allow_4k: !controls.allow_4k })}>4K {controls.allow_4k ? 'enabled' : 'disabled'}</Button></div></section>}
     <div className="operations-grid">
       <section className="operation-block"><div className="section-title-line"><div><h2>Live activity</h2><p>Progress from the active downloader</p></div><span className="live-indicator"><i /> Live</span></div><div className="operations-list">{events.map((event) => <p className="live-event" key={event.id}><span className="activity-marker" />{event.message}</p>)}{events.length === 0 && <p className="quiet-empty">No active progress events.</p>}</div></section>
       <section className="operation-block"><div className="section-title-line"><div><h2>Recent runs</h2><p>Latest scheduled and manual jobs</p></div></div><div className="operations-list">{jobs?.history.slice(0, 10).map((run) => <div className="operation-row" key={run.id}><span className={`run-status ${run.status}`} /><span>{run.job}<small>{new Date(run.started_at).toLocaleString()}</small></span><Badge variant={run.status === 'failed' ? 'destructive' : 'outline'}>{run.status}</Badge></div>)}{!jobs?.history.length && <p className="quiet-empty">No runs recorded yet.</p>}</div></section>
-      <section className="operation-block"><div className="section-title-line"><div><h2>Sources</h2><p>Verified add-ons from completed downloads</p></div></div><div className="operations-list">{addons.slice(0, 12).map((addon) => <div className="operation-row" key={addon.id}><span className={`run-status ${addon.status === 'working' ? 'ok' : addon.status === 'failed' ? 'failed' : ''}`} /><span className="operation-addon">{addon.url}<small>{addon.downloads_completed} completed downloads</small></span><Badge variant={addon.status === 'failed' ? 'destructive' : 'outline'}>{addon.status}</Badge></div>)}{!addons.length && <p className="quiet-empty">Verified sources appear after a completed download.</p>}</div></section>
+      <section className="operation-block"><div className="section-title-line"><div><h2>Sources</h2><p>Verified add-ons from completed downloads</p></div></div><div className="operations-list">{workingAddons.slice(0, 12).map((addon) => <div className="operation-row" key={addon.id}><span className="run-status ok" /><span className="operation-addon">{addon.url}<small>{addon.downloads_completed} completed downloads</small></span><Badge variant="outline">working</Badge></div>)}{!workingAddons.length && <p className="quiet-empty">Verified sources appear after a completed download.</p>}</div></section>
+      {failedAddons.length > 0 && <section className="operation-block"><div className="section-title-line"><div><h2>Failed add-ons</h2><p>Remove broken add-ons to exclude them from future searches.</p></div><Badge variant="destructive">{failedAddons.length}</Badge></div><div className="operations-list">{failedAddons.map((addon) => <div className="operation-row" key={addon.id}><span className="run-status failed" /><span className="operation-addon">{addon.url}<small>{addon.last_error || 'Last validation failed'}</small></span><Button variant="destructive" size="sm" disabled={removingAddonId === addon.id} onClick={() => onRemoveAddon(addon.id)}><Trash2 data-icon="inline-start" size={14} />{removingAddonId === addon.id ? 'Removing…' : 'Remove'}</Button></div>)}</div></section>}
     </div>
   </section>
 }

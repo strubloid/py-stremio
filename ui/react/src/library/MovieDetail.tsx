@@ -22,7 +22,7 @@ export function MovieDetail({ movie, history, loading, busy, onBack, onSetWatche
   const progress = movie.downloaded ? 100 : 0
 
   return (
-    <div className="series-screen movie-screen">
+    <div className="series-screen movie-screen series-detail-page">
       {(movie.background_url || movie.poster_url) && <img className="series-backdrop" src={movie.background_url || movie.poster_url || ''} alt="" onError={(event) => { event.currentTarget.hidden = true }} />}
       <div className="series-screen-shade" />
       <div className="series-screen-layout movie-screen-layout">

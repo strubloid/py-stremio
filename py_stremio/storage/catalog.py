@@ -537,6 +537,18 @@ def get_addon_status(url: str) -> str | None:
     return row["status"] if row else None
 
 
+def disable_addon(url: str) -> bool:
+    """Keep a removed addon out of future source searches."""
+    with transaction() as conn:
+        cursor = conn.execute("UPDATE addons SET status='disabled' WHERE url=?", (url,))
+    return cursor.rowcount > 0
+
+
+def get_disabled_addon_urls() -> set[str]:
+    """Return addon URLs explicitly removed by the user."""
+    return {row["url"] for row in fetchall("SELECT url FROM addons WHERE status='disabled'")}
+
+
 def get_working_addons(limit: int = 50) -> list[str]:
     """Get URLs of working addons, ordered by success."""
     rows = fetchall(

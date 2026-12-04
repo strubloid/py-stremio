@@ -8,6 +8,7 @@ from .models import StreamInfo
 from py_stremio.utils.cancellation import request_shutdown, shutdown_executor_now, shutdown_requested
 
 SEARCH_CONCURRENCY = 10  # max parallel addon queries
+INTERACTIVE_SEARCH_CONCURRENCY = 20
 
 
 def _addon_url(addon: BaseAddon) -> str:
@@ -111,6 +112,68 @@ class AddonManager:
                         all_streams.extend(streams)
                         if addon_url and addon_url not in working_addon_urls:
                             working_addon_urls.append(addon_url)
+        except KeyboardInterrupt:
+            request_shutdown()
+            shutdown_executor_now(executor, futures.keys())
+            raise
+        else:
+            executor.shutdown(wait=True)
+
+        return all_streams, working_addon_urls
+
+    def search_all_addons_incremental(
+        self,
+        type_: str,
+        id_: str,
+        on_result: Callable[[BaseAddon, list[StreamInfo], int, int, str], None],
+    ) -> tuple[list[StreamInfo], list[str]]:
+        """Search concurrently and report each addon as soon as it completes.
+
+        Unlike the bulk downloader search, interactive lookups start their
+        bounded worker pool without stagger delays and expose partial results.
+        """
+        if not self.addons:
+            return [], []
+
+        all_streams: list[StreamInfo] = []
+        working_addon_urls: list[str] = []
+        futures = {}
+        done_count = 0
+
+        def _try_addon(addon: BaseAddon) -> tuple[list[StreamInfo], str]:
+            try:
+                return addon.get_streams(type_, id_), "complete"
+            except Exception as exc:
+                from py_stremio.components.errors import report_error
+
+                report_error(context=f"try_addon({addon.name})", exception=exc, url=f"{type_}/{id_}")
+                return [], "error"
+
+        executor = ThreadPoolExecutor(max_workers=min(len(self.addons), INTERACTIVE_SEARCH_CONCURRENCY))
+        try:
+            for addon in self.addons:
+                futures[executor.submit(_try_addon, addon)] = addon
+
+            for future in as_completed(futures):
+                addon = futures[future]
+                try:
+                    streams, status = future.result()
+                except Exception as exc:
+                    from py_stremio.components.errors import report_error
+
+                    report_error(context=f"try_addon({addon.name})", exception=exc, url=f"{type_}/{id_}")
+                    streams, status = [], "error"
+                done_count += 1
+                addon_url = _addon_url(addon)
+                for stream in streams:
+                    stream.addon_url = stream.addon_url or addon_url
+                all_streams.extend(streams)
+                if streams and addon_url and addon_url not in working_addon_urls:
+                    working_addon_urls.append(addon_url)
+                try:
+                    on_result(addon, streams, done_count, len(self.addons), status)
+                except Exception:
+                    pass
         except KeyboardInterrupt:
             request_shutdown()
             shutdown_executor_now(executor, futures.keys())

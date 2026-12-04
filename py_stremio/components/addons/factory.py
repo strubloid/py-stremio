@@ -76,7 +76,7 @@ from .types.builtin_addons import (
     YouTubeProAddon,
     YtztvioAddon,
 )
-from .manager import AddonManager
+from .manager import AddonManager, _addon_url
 from .models import StreamInfo
 from .paths import custom_addons_path, stremio_addons_path
 
@@ -228,6 +228,19 @@ def _apply_api_key(manager: AddonManager, api_key: str | None) -> None:
         addon.api_key = api_key
 
 
+def _remove_disabled_addons(manager: AddonManager) -> None:
+    """Keep explicitly removed addon URLs out of all future searches."""
+    from py_stremio.components.stremio.stremio_url import normalize_manifest_url
+    from py_stremio.storage.catalog import get_disabled_addon_urls
+
+    try:
+        disabled = {normalize_manifest_url(url) for url in get_disabled_addon_urls()}
+    except Exception:
+        return
+    if disabled:
+        manager.addons = [addon for addon in manager.addons if normalize_manifest_url(_addon_url(addon)) not in disabled]
+
+
 def create_addon_manager() -> AddonManager:
     """Create and configure addon manager with all available addons.
 
@@ -269,6 +282,7 @@ def create_addon_manager() -> AddonManager:
 
     # 3. Apply the RD key to all addons
     _apply_api_key(manager, api_key)
+    _remove_disabled_addons(manager)
     return manager
 
 
@@ -287,6 +301,7 @@ def create_addon_manager_from_urls(urls: list[str]) -> AddonManager:
 
             log_error("create_manager_from_urls", exc, url)
 
+    _remove_disabled_addons(manager)
     return manager
 
 

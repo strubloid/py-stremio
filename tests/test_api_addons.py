@@ -1,0 +1,57 @@
+"""Failed addons can be removed from future searches."""
+from fastapi.testclient import TestClient
+
+from py_stremio.api.main import app
+from py_stremio.storage.db import close_connection
+
+
+def test_removing_failed_addon_excludes_it_from_future_manager_searches(tmp_path, monkeypatch):
+    from py_stremio.storage.catalog import upsert_addon
+
+    addon_url = "https://invalid.example/manifest.json"
+    monkeypatch.setenv("PY_STREMIO_DB", str(tmp_path / "disabled-addon.sqlite"))
+    monkeypatch.setenv("PY_STREMIO_API_TOKEN", "test-token")
+    monkeypatch.setattr("py_stremio.storage.compat._storage_backend", "sqlite")
+    close_connection()
+
+    with TestClient(app) as client:
+        addon_id = upsert_addon(addon_url, status="failed", error="manifest unavailable")
+        response = client.delete(f"/api/addons/{addon_id}", headers={"Authorization": "Bearer test-token"})
+
+        assert response.status_code == 200
+        assert response.json() == {"id": addon_id, "status": "disabled"}
+        assert next(addon for addon in client.get("/api/addons", headers={"Authorization": "Bearer test-token"}).json()["addons"] if addon["id"] == addon_id)["status"] == "disabled"
+
+        monkeypatch.setattr("py_stremio.components.addons.factory._register_builtin_addons", lambda _manager: None)
+        monkeypatch.setattr("py_stremio.components.addons.factory.load_addon_urls", lambda: [addon_url])
+        from py_stremio.components.addons.factory import create_addon_manager
+
+        assert create_addon_manager().addons == []
+
+    close_connection()
+
+
+def test_dashboard_addon_validation_records_failed_status_for_remove_action(tmp_path, monkeypatch):
+    from py_stremio.api import main as api
+
+    monkeypatch.setenv("PY_STREMIO_DB", str(tmp_path / "validate-addons.sqlite"))
+    monkeypatch.setenv("PY_STREMIO_API_TOKEN", "")
+    close_connection()
+    received = []
+
+    def validate(*, track_status=False):
+        received.append(track_status)
+        return 1, 1
+
+    monkeypatch.setattr("py_stremio.components.addons.addon_validator.validate_and_update", validate)
+    monkeypatch.setattr(api, "_active_jobs", {})
+    monkeypatch.setattr(api, "_completed_job_output", {})
+
+    try:
+        with TestClient(app) as client:
+            response = client.post("/api/jobs/validate-addons")
+
+        assert response.status_code == 202
+        assert received == [True]
+    finally:
+        close_connection()

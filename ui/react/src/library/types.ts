@@ -12,6 +12,8 @@ export type LibraryEntry = {
   missing: number
   enabled: boolean
   episode_numbers?: number[]
+  catalog_total?: number
+  upcoming_episodes?: number[]
   downloaded_episodes?: number[]
   watched_episodes?: number[]
   season_watched?: boolean
@@ -20,6 +22,29 @@ export type LibraryEntry = {
   release_date?: string | null
   metadata_due_at: string | null
   rel_path?: string
+}
+
+export type SourceStream = {
+  title: string
+  quality: string
+  seeders?: number | null
+  audio_tracks: { language?: string; lang?: string; codec?: string }[]
+  subtitle_tracks: { language?: string; lang?: string }[]
+}
+
+export type SourceGroup = {
+  addon_url: string
+  name: string
+  status: 'pending' | 'complete' | 'error'
+  streams: SourceStream[]
+}
+
+export type EpisodeDetails = {
+  episode: number
+  title?: string | null
+  release_at?: string | null
+  upcoming?: boolean
+  thumbnail_url?: string | null
 }
 
 export type LibraryMetadataRow = {

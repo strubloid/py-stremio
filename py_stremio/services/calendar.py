@@ -5,10 +5,54 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 
 from py_stremio.components.stremio.stremio_metadata import get_series_calendar_episodes
-from py_stremio.storage.db import fetchall, init_db, transaction
+from py_stremio.storage.db import fetchall, fetchone, init_db, transaction
 
 
 CALENDAR_REFRESH_HOURS = 12
+
+
+def refresh_series_calendar(series_id: int, imdb_id: str, force: bool = False) -> bool:
+    """Refresh one series schedule when the cached episode list is stale."""
+    init_db()
+    now = datetime.now(timezone.utc)
+    sync = fetchone("SELECT refreshed_at FROM calendar_sync WHERE series_id=?", (series_id,))
+    if sync:
+        try:
+            refresh_window_hours = 1 if force else CALENDAR_REFRESH_HOURS
+            if datetime.fromisoformat(sync["refreshed_at"]) > now - timedelta(hours=refresh_window_hours):
+                return False
+        except ValueError:
+            pass
+
+    episodes = get_series_calendar_episodes(imdb_id)
+    refreshed_at = datetime.now(timezone.utc).isoformat()
+    if episodes is None:
+        with transaction() as conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO calendar_sync (series_id, refreshed_at) VALUES (?, ?)",
+                (series_id, refreshed_at),
+            )
+        return False
+
+    with transaction() as conn:
+        conn.execute("DELETE FROM calendar_episodes WHERE series_id=?", (series_id,))
+        conn.executemany(
+            """INSERT INTO calendar_episodes
+               (series_id, season, episode, title, overview, release_at, thumbnail_url)
+               VALUES (?, ?, ?, ?, ?, ?, ?)""",
+            [
+                (
+                    series_id, episode["season"], episode["episode"], episode["title"],
+                    episode["overview"], episode["release_at"], episode["thumbnail_url"],
+                )
+                for episode in episodes
+            ],
+        )
+        conn.execute(
+            "INSERT OR REPLACE INTO calendar_sync (series_id, refreshed_at) VALUES (?, ?)",
+            (series_id, refreshed_at),
+        )
+    return True
 
 
 def refresh_calendar(force: bool = False) -> dict[str, int]:
