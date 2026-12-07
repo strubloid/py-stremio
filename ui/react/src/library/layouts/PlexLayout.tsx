@@ -6,7 +6,7 @@ import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import type { LayoutProps } from './shared'
 import { EmptyLibrary, LayoutHeading, MediaRail, MovieCard, SeriesCard } from './shared'
 
-export function PlexLayout({ title, description, series, movies, onOpenSeries, onOpenMovie }: LayoutProps) {
+export function PlexLayout({ section, title, description, series, movies, onOpenSeries, onOpenMovie }: LayoutProps) {
   const [view, setView] = useState<'grid' | 'list'>('grid')
   const [sort, setSort] = useState<'title' | 'missing'>('title')
   const continueWatching = series.filter((item) => item.unwatchedDownloaded > 0)
@@ -20,7 +20,7 @@ export function PlexLayout({ title, description, series, movies, onOpenSeries, o
   const style = view === 'grid' ? 'poster' : 'list'
 
   return <main className="platform-layout platform-layout--plex">
-    <div className="plex-library-header"><LayoutHeading title={title} detail={description} count={count} /><div className="plex-library-tools">
+    <div className="plex-library-header">{section !== 'home' && <LayoutHeading title={title} detail={description} count={count} />}<div className="plex-library-tools">
       <div className="plex-sort-controls" role="group" aria-label="Sort library"><Button variant={sort === 'title' ? 'secondary' : 'ghost'} size="sm" aria-pressed={sort === 'title'} onClick={() => setSort('title')}><ArrowUpAZ data-icon="inline-start" size={15} />Title</Button><Button variant={sort === 'missing' ? 'secondary' : 'ghost'} size="sm" aria-pressed={sort === 'missing'} onClick={() => setSort('missing')}><ArrowDownWideNarrow data-icon="inline-start" size={15} />Missing</Button></div>
       <ToggleGroup multiple={false} value={[view]} onValueChange={(values) => { const value = values[0]; if (value === 'grid' || value === 'list') setView(value) }} variant="outline" aria-label="Library view"><ToggleGroupItem value="grid" aria-label="Grid view"><LayoutGrid size={15} /></ToggleGroupItem><ToggleGroupItem value="list" aria-label="List view"><Rows3 size={15} /></ToggleGroupItem></ToggleGroup>
     </div></div>

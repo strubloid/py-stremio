@@ -1,10 +1,27 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Activity, ArrowDownToLine, Newspaper, Search, Settings2, Trash2, Tv } from 'lucide-react'
+import { Activity, ArrowDownToLine, CalendarDays, Library, Newspaper, Search, Settings2, Trash2, Tv } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Skeleton } from '@/components/ui/skeleton'
+import { ScrollArea } from '@/components/ui/scroll-area'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import {
+  Sidebar,
+  SidebarContent,
+  SidebarGroup,
+  SidebarGroupContent,
+  SidebarGroupLabel,
+  SidebarHeader,
+  SidebarInset,
+  SidebarMenu,
+  SidebarMenuButton,
+  SidebarMenuItem,
+  SidebarProvider,
+  SidebarRail,
+  SidebarTrigger,
+} from '@/components/ui/sidebar'
+import { TooltipProvider } from '@/components/ui/tooltip'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -894,22 +911,51 @@ export function App() {
   }
 
   return (
-    <div className="dark streaming-shell">
+    <TooltipProvider>
+    <SidebarProvider className="dark streaming-shell" defaultOpen={false}>
+      <Sidebar collapsible="icon" className="streaming-sidebar">
+        <SidebarHeader>
+          <div className="sidebar-brand-row">
+            <a className="streaming-brand" href="#home" onClick={(event) => { event.preventDefault(); handleSectionChange('home') }} aria-label="Rio home">
+              <span className="brand-emblem"><Tv size={17} /></span><span>RIO</span>
+            </a>
+          </div>
+        </SidebarHeader>
+        <SidebarContent>
+          <SidebarGroup>
+            <SidebarGroupLabel className="streaming-sidebar-label">Workspace</SidebarGroupLabel>
+            <SidebarGroupContent>
+              <SidebarMenu>
+                {([
+                  { value: 'library', label: 'Library', icon: Library },
+                  { value: 'calendar', label: 'Calendar', icon: CalendarDays },
+                  { value: 'activity', label: 'Activity', icon: Activity },
+                  { value: 'news', label: 'News', icon: Newspaper },
+                  { value: 'settings', label: 'Settings', icon: Settings2 },
+                ] as const).map(({ value, label, icon: Icon }) => (
+                  <SidebarMenuItem key={value}>
+                    <SidebarMenuButton isActive={section === value} onClick={() => handleSectionChange(value)} tooltip={label}>
+                      <Icon />
+                      <span>{label}</span>
+                    </SidebarMenuButton>
+                  </SidebarMenuItem>
+                ))}
+              </SidebarMenu>
+            </SidebarGroupContent>
+          </SidebarGroup>
+        </SidebarContent>
+        <SidebarRail />
+      </Sidebar>
+
+      <SidebarInset>
       <header className="streaming-nav">
-        <a className="streaming-brand" href="#home" onClick={(event) => { event.preventDefault(); handleSectionChange('home') }} aria-label="py-stremio home">
-          <span className="brand-emblem"><Tv size={17} /></span><span>STREMIO</span>
-        </a>
+        <SidebarTrigger className="streaming-sidebar-trigger" aria-label="Expand or collapse sidebar" />
         <Tabs className="top-tabs" value={section} onValueChange={handleSectionChange}>
           <TabsList variant="line" aria-label="Library sections">
             <TabsTrigger value="home">Home</TabsTrigger>
             <TabsTrigger value="series">Series</TabsTrigger>
             <TabsTrigger value="movies">Films</TabsTrigger>
-            <TabsTrigger value="library">Library</TabsTrigger>
-            <TabsTrigger value="calendar">Calendar</TabsTrigger>
-            <TabsTrigger value="activity">Activity</TabsTrigger>
             <TabsTrigger value="download"><ArrowDownToLine data-icon="inline-start" size={15} /> Downloads</TabsTrigger>
-            <TabsTrigger value="news"><Newspaper data-icon="inline-start" size={15} /> News</TabsTrigger>
-            <TabsTrigger value="settings"><Settings2 data-icon="inline-start" size={15} /> Settings</TabsTrigger>
           </TabsList>
         </Tabs>
         <div className="nav-tools">
@@ -940,8 +986,8 @@ export function App() {
           </DropdownMenu>
         </div>
       </header>
-
-      <main className="streaming-main">
+      <div className={section === 'home' ? 'home-main' : 'streaming-main'}>
+        <ScrollArea className="app-content-scroll">
         {error && <div className="error-banner" role="alert">{error}</div>}
         {loading && !library ? <LoadingLibrary /> : section === 'home' ? <LibraryHome section="home" series={series} movies={movies} spotlight={spotlight} search={search} layout={settings?.library_layout ?? 'stremio'} onOpenSeries={openSeries} onOpenMovie={openMovie} onOpenSpotlight={openSpotlight} onRefreshSpotlight={() => void runJob('calendar-refresh')} />
           : section === 'library' ? <LibraryManager
@@ -1003,8 +1049,11 @@ export function App() {
                 onRefresh={refreshCalendar}
               /> : section === 'settings' ? settings ? <SettingsPage settings={settings} saving={savingSettings} savingLayout={savingLayout} onSave={updateSettings} onLayoutChange={updateLayout} /> : <LoadingLibrary />
                 : <OperationsPanel jobs={jobs} addons={addons} events={events} controls={controls} updateControls={updateControls} runJob={runJob} busyAction={busyAction} removingAddonId={removingAddonId} onRemoveAddon={(addonId) => void removeAddon(addonId)} />}
-      </main>
-    </div>
+        </ScrollArea>
+      </div>
+      </SidebarInset>
+    </SidebarProvider>
+    </TooltipProvider>
   )
 }
 

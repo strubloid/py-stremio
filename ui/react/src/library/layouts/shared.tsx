@@ -4,6 +4,7 @@ import { ArrowLeft, ArrowRight, Film, Play } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Progress } from '@/components/ui/progress'
+import { Slider } from '@/components/ui/slider'
 import { Skeleton } from '@/components/ui/skeleton'
 import type { LibraryEntry, SeriesSummary, Section } from '../types'
 
@@ -116,11 +117,12 @@ function MediaArtwork({ src, title, priority = false }: { src?: string | null; t
   </>
 }
 
-export function FeaturedHero({ item, items, index, variant, onPrevious, onNext, onSelect }: {
+export function FeaturedHero({ item, items, index, variant, homeCarousel = false, onPrevious, onNext, onSelect }: {
   item: FeaturedTitle
   items: FeaturedTitle[]
   index: number
   variant: 'stremio' | 'netflix' | 'apple-tv' | 'disney-plus' | 'prime-video'
+  homeCarousel?: boolean
   onPrevious: () => void
   onNext: () => void
   onSelect: (index: number) => void
@@ -129,9 +131,15 @@ export function FeaturedHero({ item, items, index, variant, onPrevious, onNext, 
   const paginationStart = Math.max(0, Math.min(items.length - 7, index % Math.max(1, items.length) - 3))
   const paginationItems = items.slice(paginationStart, paginationStart + 7)
   const backdrop = current.backdropUrl || current.posterUrl
-  return <section className={`platform-hero platform-hero--${variant}`} aria-roledescription="carousel" aria-label="Featured library titles">
+  return <section className={`platform-hero platform-hero--${variant}${homeCarousel ? ' platform-hero--home' : ''}`} aria-roledescription="carousel" aria-label="Featured library titles">
     {backdrop && <MediaArtwork key={backdrop} src={backdrop} title={current.title} priority />}
     <span className="platform-hero-shade" />
+    {homeCarousel && items.length > 1 && <>
+      <Button className="platform-hero-side-hitbox platform-hero-side-hitbox--previous" variant="ghost" aria-label="Previous featured title" onClick={onPrevious} />
+      <Button className="platform-hero-side-hitbox platform-hero-side-hitbox--next" variant="ghost" aria-label="Next featured title" onClick={onNext} />
+      <Button className="platform-hero-arrow platform-hero-arrow--previous" variant="ghost" size="icon-lg" aria-label="Previous featured title" onClick={onPrevious}><ArrowLeft /></Button>
+      <Button className="platform-hero-arrow platform-hero-arrow--next" variant="ghost" size="icon-lg" aria-label="Next featured title" onClick={onNext}><ArrowRight /></Button>
+    </>}
     <div className="platform-hero-copy">
       <Badge variant="outline">{current.kind === 'series' ? 'SERIES' : 'FILM'}</Badge>
       <h2>{current.title}</h2>
@@ -139,13 +147,23 @@ export function FeaturedHero({ item, items, index, variant, onPrevious, onNext, 
       <div className="platform-hero-actions"><Button onClick={current.onOpen}><Play data-icon="inline-start" size={16} fill="currentColor" /> Open {current.kind}</Button><Button variant="secondary" onClick={current.onOpen}>Details</Button></div>
     </div>
     {items.length > 1 && <div className="platform-hero-pagination" role="group" aria-label="Featured titles">
-      <Button variant="ghost" size="icon" aria-label="Previous featured title" onClick={onPrevious}><ArrowLeft /></Button>
-      <div className="platform-hero-dots">{paginationItems.map((entry, offset) => {
-        const slideIndex = paginationStart + offset
-        return <Button key={entry.key} variant="ghost" size="icon" aria-label={`Show featured title ${slideIndex + 1}: ${entry.title}`} aria-current={slideIndex === index % items.length ? 'true' : undefined} onClick={() => onSelect(slideIndex)}><span /></Button>
-      })}</div>
+      {!homeCarousel && <Button variant="ghost" size="icon" aria-label="Previous featured title" onClick={onPrevious}><ArrowLeft /></Button>}
+      {homeCarousel
+        ? <Slider
+            className="platform-hero-slider"
+            min={0}
+            max={items.length - 1}
+            step={1}
+            value={index}
+            thumbLabel={`Featured title ${index + 1}: ${current.title}`}
+            onValueChange={(value) => onSelect(Math.round(Array.isArray(value) ? value[0] ?? index : value))}
+          />
+        : <div className="platform-hero-dots">{paginationItems.map((entry, offset) => {
+            const slideIndex = paginationStart + offset
+            return <Button key={entry.key} variant="ghost" size="icon" aria-label={`Show featured title ${slideIndex + 1}: ${entry.title}`} aria-current={slideIndex === index % items.length ? 'true' : undefined} onClick={() => onSelect(slideIndex)}><span /></Button>
+          })}</div>}
       <span aria-live="polite">{index % items.length + 1} / {items.length}</span>
-      <Button variant="ghost" size="icon" aria-label="Next featured title" onClick={onNext}><ArrowRight /></Button>
+      {!homeCarousel && <Button variant="ghost" size="icon" aria-label="Next featured title" onClick={onNext}><ArrowRight /></Button>}
     </div>}
   </section>
 }

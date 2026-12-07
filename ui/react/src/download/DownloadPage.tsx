@@ -73,6 +73,9 @@ export function DownloadPage({ entries, events, jobOutput, running, busy, downlo
   const completed = availableEntries.filter((entry) => entry.missing === 0)
   const displayedEntries = activeTab === 'queue' ? queue : completed
   const selected = displayedEntries.find((entry) => `${entry.kind}:${entry.id}` === selectedId)
+  const selectedKind = selected?.kind
+  const selectedItemId = selected?.id
+  const selectedSeriesId = selected?.series_id
   const visibleSources = sourceFilter === 'all' ? sources.filter((source) => source.streams.length > 0) : sources.filter((source) => source.addon_url === sourceFilter)
   const sourceCount = visibleSources.reduce((count, source) => count + source.streams.length, 0)
   const pendingSourceCount = sources.filter((source) => source.status === 'pending').length
@@ -169,27 +172,27 @@ export function DownloadPage({ entries, events, jobOutput, running, busy, downlo
     setSourcesError(null)
     setSourcesLoading(false)
     setSourceFilter('all')
-    if (!selected || selected.kind === 'season') return
+    if (!selectedKind || selectedKind === 'season' || selectedItemId == null) return
     const headers = new Headers()
     if (token) headers.set('Authorization', `Bearer ${token}`)
-    void searchSources(`/api/library/${selected.kind}/${selected.id}/sources/stream`, headers, controller.signal)
+    void searchSources(`/api/library/${selectedKind}/${selectedItemId}/sources/stream`, headers, controller.signal)
     return () => controller.abort()
-  }, [searchSources, selected, token])
+  }, [searchSources, selectedKind, selectedItemId, token])
 
   useEffect(() => {
     setSeriesPreferences(null)
-    if (!selected || selected.kind !== 'season' || selected.series_id == null) return
+    if (selectedKind !== 'season' || selectedSeriesId == null) return
     const headers = new Headers()
     if (token) headers.set('Authorization', `Bearer ${token}`)
-    fetch(`/api/library/series/${selected.series_id}/preferences`, { headers })
+    fetch(`/api/library/series/${selectedSeriesId}/preferences`, { headers })
       .then(async (response) => response.ok ? response.json() as Promise<{ audio_language: string | null; subtitle_languages: string[] | null }> : null)
       .then((preferences) => { if (preferences) setSeriesPreferences(preferences) })
       .catch(() => setSeriesPreferences(null))
-  }, [selected, token])
+  }, [selectedKind, selectedSeriesId, token])
 
   useEffect(() => {
     const controller = new AbortController()
-    if (!selected || selected.kind !== 'season') return
+    if (selectedKind !== 'season' || selectedItemId == null) return
     if (selectedEpisode == null) {
       setSources([])
       setSelectedAddon(null)
@@ -198,9 +201,9 @@ export function DownloadPage({ entries, events, jobOutput, running, busy, downlo
     }
     const headers = new Headers()
     if (token) headers.set('Authorization', `Bearer ${token}`)
-    void searchSources(`/api/library/${selected.kind}/${selected.id}/sources/stream?episode=${selectedEpisode}`, headers, controller.signal)
+    void searchSources(`/api/library/season/${selectedItemId}/sources/stream?episode=${selectedEpisode}`, headers, controller.signal)
     return () => controller.abort()
-  }, [searchSources, selected, selectedEpisode, token])
+  }, [searchSources, selectedKind, selectedItemId, selectedEpisode, token])
 
   const changeThreads = async (threads: number) => {
     setSavingThreads(true)
@@ -210,7 +213,7 @@ export function DownloadPage({ entries, events, jobOutput, running, busy, downlo
 
   return <section className="download-page">
     <header className="download-heading">
-      <div><p className="download-eyebrow"><ArrowDownToLine size={14} /> DOWNLOAD MANAGER</p><h1>Your library, ready to download.</h1><p>The library is the source of truth for missing episodes and movies.</p></div>
+      <h1 className="download-title"><ArrowDownToLine size={17} />Download manager</h1>
       <div className="download-actions">
         <Button variant="outline" onClick={() => startJob('configs')} disabled={busy || updating}><ArrowDownToLine data-icon="inline-start" size={15} />{updating ? 'Updating library…' : 'Update library'}</Button>
         <Button className="download-start" onClick={() => startJob('download-quick')} disabled={busy || running}><Play data-icon="inline-start" size={15} />{running ? 'Downloads running' : busy ? 'Starting…' : 'Download all'}</Button>
