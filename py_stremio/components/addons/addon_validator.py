@@ -10,6 +10,8 @@ Usage:
 
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from urllib.parse import unquote
+from urllib.parse import urlsplit, urlunsplit
+from collections.abc import Callable
 
 import httpx
 
@@ -337,3 +339,88 @@ def validate_and_update(
         )
 
     return len(working), len(failed)
+
+
+def _check_active_addon(addon) -> bool:
+    """Check the registered provider's actual manifest or stream endpoint."""
+    try:
+        try:
+            url = addon.get_url(getattr(addon, "api_key", None))
+        except TypeError:
+            url = addon.get_url()
+        parsed = urlsplit(url)
+        path = parsed.path.rstrip("/")
+        if not path.endswith("/manifest.json"):
+            path = f"{path}/manifest.json"
+        response = httpx.get(
+            urlunsplit((parsed.scheme, parsed.netloc, path, parsed.query, "")),
+            timeout=VALIDATION_TIMEOUT,
+            headers={"User-Agent": "Stremio/4.4.168", "Accept": "application/json"},
+            follow_redirects=True,
+        )
+        if response.is_success:
+            manifest = response.json()
+            if isinstance(manifest, dict) and any(key in manifest for key in ("id", "name", "resources", "types")):
+                return True
+        return bool(addon.get_streams(TEST_TYPE, TEST_ID))
+    except Exception:
+        return False
+
+
+def _active_url_identity(url: str) -> str:
+    parsed = urlsplit(url)
+    path = parsed.path.rstrip("/")
+    if path.endswith("/manifest.json"):
+        path = path.removesuffix("/manifest.json").rstrip("/")
+    return urlunsplit((parsed.scheme, parsed.netloc, path, parsed.query, ""))
+
+
+def validate_active_addons(
+    *,
+    on_progress: Callable[[str, int, int, bool], None] | None = None,
+) -> tuple[int, int]:
+    """Validate every provider currently registered and disable unavailable ones."""
+    from py_stremio.components.addons.factory import create_addon_manager
+    from py_stremio.components.addons.management import list_installed, uninstall
+    from py_stremio.components.addons.manager import _addon_url
+    from py_stremio.storage.catalog import disable_addon, upsert_addon
+    from py_stremio.storage.db import init_db
+
+    init_db()
+    providers = create_addon_manager().addons
+    if not providers:
+        return 0, 0
+    installed_by_url = {
+        _active_url_identity(descriptor["transport_url"]): descriptor
+        for descriptor in list_installed()
+    }
+    results: dict[int, bool] = {}
+    with ThreadPoolExecutor(max_workers=min(VALIDATION_CONCURRENCY, len(providers))) as executor:
+        futures = {executor.submit(_check_active_addon, addon): addon for addon in providers}
+        for done, future in enumerate(as_completed(futures), start=1):
+            addon = futures[future]
+            try:
+                working = future.result()
+            except Exception:
+                working = False
+            results[id(addon)] = working
+            if on_progress is not None:
+                try:
+                    on_progress(getattr(addon, "name", "add-on"), done, len(providers), working)
+                except Exception:
+                    pass
+
+    working_count = 0
+    failed_count = 0
+    for addon in providers:
+        if results.get(id(addon), False):
+            working_count += 1
+            continue
+        url = _addon_url(addon)
+        descriptor = installed_by_url.get(_active_url_identity(url))
+        if descriptor:
+            uninstall(descriptor["instance_id"])
+        if not disable_addon(url):
+            upsert_addon(url, status="disabled", error="validation failed")
+        failed_count += 1
+    return working_count, failed_count

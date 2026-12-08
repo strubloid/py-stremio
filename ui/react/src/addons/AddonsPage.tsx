@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Check, Copy, Puzzle, Search, Trash2 } from 'lucide-react'
+import { Check, Copy, Puzzle, Search, ShieldCheck, Trash2 } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
@@ -15,7 +15,7 @@ type Manifest = {
   background?: string | null
   types: string[]
   resources: (string | { name: string; types?: string[] })[]
-  behaviorHints: { configurable: boolean; configurationRequired: boolean }
+  behaviorHints?: { configurable: boolean; configurationRequired: boolean }
 }
 type Addon = { instance_id: string; url: string; source: string; managed?: boolean; manifest: Manifest; preview_id?: string; already_installed?: boolean }
 
@@ -30,6 +30,7 @@ export function AddonsPage({ token }: { token: string }) {
   const [dialogMode, setDialogMode] = useState<'details' | 'add'>('details')
   const [manifestUrl, setManifestUrl] = useState('')
   const [busy, setBusy] = useState(false)
+  const [validating, setValidating] = useState(false)
   const [dialogError, setDialogError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
 
@@ -60,6 +61,40 @@ export function AddonsPage({ token }: { token: string }) {
     if (token) result.set('Authorization', `Bearer ${token}`)
     if (json) result.set('Content-Type', 'application/json')
     return result
+  }
+  const validateAddons = async () => {
+    setValidating(true)
+    setLoadError(null)
+    try {
+      const response = await fetch('/api/jobs/validate-addons', { method: 'POST', headers: headers() })
+      const result = await response.json() as { detail?: string }
+      if (!response.ok) throw new Error(result.detail ?? 'Could not start add-on validation.')
+      let running = true
+      while (running) {
+        await new Promise((resolve) => window.setTimeout(resolve, 1000))
+        const jobsResponse = await fetch('/api/jobs', { headers: headers() })
+        if (!jobsResponse.ok) throw new Error('Could not check add-on validation progress.')
+        const jobs = await jobsResponse.json() as {
+          active: { job: string }[]
+          history: { job: string; status: string; detail?: string | null }[]
+        }
+        running = jobs.active.some((job) => job.job === 'validate-addons')
+        if (!running) {
+          const latest = jobs.history.find((job) => job.job === 'validate-addons')
+          if (latest?.status === 'failed' || latest?.status === 'interrupted') {
+            throw new Error(latest.detail || 'Add-on validation did not finish successfully.')
+          }
+        }
+      }
+      const addonsResponse = await fetch('/api/addons/installed', { headers: headers() })
+      if (!addonsResponse.ok) throw new Error('Validation finished, but the add-on list could not be refreshed.')
+      setAddons((await addonsResponse.json() as { addons: Addon[] }).addons)
+      setNotice('Validation finished. Unavailable add-ons were removed from the active list.')
+    } catch (error) {
+      setLoadError(error instanceof Error ? error.message : 'Could not validate add-ons.')
+    } finally {
+      setValidating(false)
+    }
   }
   const openAdd = () => {
     setDialogMode('add')
@@ -137,14 +172,15 @@ export function AddonsPage({ token }: { token: string }) {
         </Select>
       </div>
       <div className="addons-toolbar-actions">
-        <Button className="addons-add-button" onClick={openAdd}><span aria-hidden="true">＋</span> Add addon</Button>
+        <Button className="addons-add-button" disabled={validating} onClick={openAdd}><span aria-hidden="true">＋</span> Add addon</Button>
+        <Button className="addons-validate-button" disabled={validating || busy} onClick={() => void validateAddons()}><ShieldCheck size={16} />{validating ? 'Validating…' : 'Validate'}</Button>
         <label className="addons-search"><Search size={17} aria-hidden="true" /><Input aria-label="Search add-ons" placeholder="Search addons" value={query} onChange={(event) => setQuery(event.target.value)} /></label>
       </div>
     </div>
     {notice && <p className="addons-notice" role="status">{notice}<Button variant="ghost" size="sm" onClick={() => setNotice(null)}>Dismiss</Button></p>}
     {loadError && <p className="addons-error" role="alert">{loadError}</p>}
     {loading ? <div className="addons-empty" aria-label="Loading add-ons">Loading installed add-ons…</div>
-      : addons.length === 0 ? <div className="addons-empty"><Puzzle size={32} /><h2>No installed add-ons</h2><p>Add a trusted HTTPS manifest to connect its supported resources.</p><Button className="addons-add-button" onClick={openAdd}>Add addon</Button></div>
+      : addons.length === 0 ? <div className="addons-empty"><Puzzle size={32} /><h2>No installed add-ons</h2><p>Add a trusted HTTPS manifest to connect its supported resources.</p><Button className="addons-add-button" disabled={validating} onClick={openAdd}>Add addon</Button></div>
         : visible.length === 0 ? <div className="addons-empty"><h2>No add-ons match your filters</h2><Button variant="outline" onClick={() => { setQuery(''); setTypeFilter('all'); setSourceFilter('installed') }}>Clear filters</Button></div>
           : <div className="addons-list">{visible.map((addon) => <article className="addon-card" key={addon.instance_id}>
             <button className="addon-identity" onClick={() => openDetails(addon)} aria-label={`View ${addon.manifest.name} details`}>
@@ -170,9 +206,9 @@ export function AddonsPage({ token }: { token: string }) {
           <p className="addon-dialog-description">{selected.manifest.description || 'No description provided.'}</p>
           <dl className="addon-detail-list"><div><dt>Manifest URL</dt><dd>{selected.url}</dd></div><div><dt>Types</dt><dd>{selected.manifest.types.join(', ')}</dd></div><div><dt>Resources</dt><dd>{selected.manifest.resources.map((resource) => typeof resource === 'string' ? resource : resource.name).join(', ')}</dd></div></dl>
           {selected.preview_id && <p className="addon-third-party-notice">Third-party add-ons are operated independently. Only install providers you trust and use them in accordance with applicable law. Provider requests may disclose your IP address and requested media identifiers.</p>}
-          {selected.manifest.behaviorHints.configurationRequired && <p className="addons-error">This add-on requires configuration. Configuration pages are not supported by this dashboard yet.</p>}
+          {selected.manifest.behaviorHints?.configurationRequired && <p className="addons-error">This add-on requires configuration. Configuration pages are not supported by this dashboard yet.</p>}
           {dialogError && <p className="addons-error" role="alert">{dialogError}</p>}
-          <DialogFooter><Button variant="outline" onClick={() => setSelected(null)}>Cancel</Button>{selected.preview_id && !selected.already_installed && <Button className="addons-add-button" disabled={busy || selected.manifest.behaviorHints.configurationRequired} onClick={() => void install()}>{busy ? 'Installing…' : <><Check size={15} /> Install</>}</Button>}{selected.preview_id && selected.already_installed && <Badge variant="secondary">Already installed</Badge>}{!selected.preview_id && <><Button variant="ghost" disabled title="No verified public link is available"><Copy size={15} /> Share unavailable</Button><Button variant="destructive" disabled={busy} onClick={() => void uninstall(selected)}><Trash2 size={15} /> Uninstall</Button></>}</DialogFooter>
+          <DialogFooter><Button variant="outline" onClick={() => setSelected(null)}>Cancel</Button>{selected.preview_id && !selected.already_installed && <Button className="addons-add-button" disabled={busy || selected.manifest.behaviorHints?.configurationRequired === true} onClick={() => void install()}>{busy ? 'Installing…' : <><Check size={15} /> Install</>}</Button>}{selected.preview_id && selected.already_installed && <Badge variant="secondary">Already installed</Badge>}{!selected.preview_id && <><Button variant="ghost" disabled title="No verified public link is available"><Copy size={15} /> Share unavailable</Button><Button variant="destructive" disabled={busy} onClick={() => void uninstall(selected)}><Trash2 size={15} /> Uninstall</Button></>}</DialogFooter>
         </>}
       </DialogContent>
     </Dialog>

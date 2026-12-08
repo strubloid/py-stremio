@@ -38,12 +38,17 @@ def test_dashboard_addon_validation_records_failed_status_for_remove_action(tmp_
     monkeypatch.setenv("PY_STREMIO_API_TOKEN", "")
     close_connection()
     received = []
+    received_active_validation = []
 
     def validate(*, track_status=False):
         received.append(track_status)
         return 1, 1
 
     monkeypatch.setattr("py_stremio.components.addons.addon_validator.validate_and_update", validate)
+    monkeypatch.setattr(
+        "py_stremio.components.addons.addon_validator.validate_active_addons",
+        lambda **_kwargs: (received_active_validation.append(True) or (1, 0)),
+    )
     monkeypatch.setattr(api, "_active_jobs", {})
     monkeypatch.setattr(api, "_completed_job_output", {})
 
@@ -53,5 +58,6 @@ def test_dashboard_addon_validation_records_failed_status_for_remove_action(tmp_
 
         assert response.status_code == 202
         assert received == [True]
+        assert received_active_validation == [True]
     finally:
         close_connection()

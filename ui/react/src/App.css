@@ -1198,6 +1198,8 @@
 .addons-toolbar-actions { margin-left: auto; }
 .addons-add-button { min-height: 42px; padding-inline: 19px; color: #061a10; background: #20b568; border: 1px solid #20b568; border-radius: 999px; font-weight: 650; }
 .addons-add-button:hover { color: #061a10; background: #35c47b; }
+.addons-validate-button { min-height: 42px; padding-inline: 15px; color: #e4e1ed; background: #1a1923; border-color: #4a4658; border-radius: 999px; }
+.addons-validate-button:hover { background: #252331; }
 .addons-search { position: relative; display: flex; min-width: min(290px, 36vw); align-items: center; color: #aaa6b7; }
 .addons-search svg { position: absolute; left: 13px; z-index: 1; }
 .addons-search input { height: 42px; padding-left: 39px; color: #f0eef7; background: #17161f; border-color: #373642; }
@@ -1226,11 +1228,13 @@
 .addons-empty p { max-width: 48ch; margin: 0 0 5px; line-height: 1.5; }
 .addons-notice, .addons-error { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 0 0 14px; padding: 11px 14px; color: #d8f6e4; background: #12271c; border: 1px solid #28583b; border-radius: 8px; }
 .addons-error { display: block; color: #ffd9dc; background: #321719; border-color: #703237; }
-.addon-dialog { position: fixed; width: calc(100% - 32px); max-width: 660px; max-height: 88vh; gap: 20px; overflow-y: auto; padding: 30px; color: #f0eef7; background: #15141d; border: 1px solid #3b374a; box-shadow: 0 20px 80px rgb(25 14 54 / 42%); }
+.addon-dialog { position: fixed; width: calc(100% - 32px); max-width: 660px; max-height: 88vh; gap: 20px; overflow-y: auto; padding: 30px; color: #f0eef7; background: #15141d; border: 1px solid #3b374a; box-shadow: 0 20px 80px rgb(25 14 54 / 42%); scrollbar-width: none; }
+.addon-dialog::-webkit-scrollbar { display: none; }
 .addon-dialog-art { position: absolute; inset: 0; overflow: hidden; border-radius: inherit; pointer-events: none; }
 .addon-dialog-art::after { position: absolute; inset: 0; background: linear-gradient(rgb(21 20 29 / 90%), rgb(21 20 29 / 92%)); content: ""; }
 .addon-dialog-art img { width: 100%; height: 100%; object-fit: cover; }
-.addon-dialog > :not(.addon-dialog-art) { position: relative; z-index: 1; }
+.addon-dialog > :not(.addon-dialog-art):not([data-slot="dialog-close"]) { position: relative; z-index: 1; }
+.addon-dialog > [data-slot="dialog-close"] { position: absolute; z-index: 2; top: 12px; right: 12px; }
 .addon-dialog [data-slot="dialog-description"] { color: #b6b2c2; }
 .addon-dialog-identity { display: flex; min-width: 0; align-items: center; gap: 16px; }
 .addon-dialog-logo { position: relative; display: grid; width: 68px; height: 68px; flex: 0 0 auto; place-items: center; color: #a7a2b5; background: #24232d; border-radius: 7px; }
@@ -1247,7 +1251,9 @@
 .addon-detail-list dd { margin: 0; overflow-wrap: anywhere; color: #eeecf4; font-size: .85rem; line-height: 1.45; user-select: text; }
 .addon-third-party-notice { margin: 0; padding: 12px 14px; color: #e7ddbf; background: #282418; border: 1px solid #4c4329; border-radius: 8px; font-size: .81rem; line-height: 1.5; }
 .addon-url-label { margin-bottom: -12px; }
-.addon-dialog [data-slot="dialog-footer"] { position: sticky; bottom: -30px; margin-inline: -30px; }
+.addon-dialog [data-slot="dialog-footer"] { position: sticky; bottom: 0; display: flex; flex-flow: row wrap; align-items: center; justify-content: flex-end; gap: 12px; margin: 0 -30px -30px; padding: 16px 30px 20px; }
+.addon-dialog [data-slot="dialog-footer"] > :first-child { margin-right: auto; }
+.addon-dialog [data-slot="dialog-footer"] > [data-slot="button"] { min-height: 44px; }
 .addons-page :is(button, input, [data-slot="select-trigger"]):focus-visible { outline: 2px solid #b6a5ff; outline-offset: 2px; }
 
 @media (max-width: 760px) {
@@ -1271,7 +1277,7 @@
   .addons-search { flex-basis: 100%; }
   .addon-name-line strong { font-size: 1.05rem; }
   .addon-dialog { padding: 22px 18px; }
-  .addon-dialog [data-slot="dialog-footer"] { bottom: -22px; margin-inline: -18px; }
+  .addon-dialog [data-slot="dialog-footer"] { bottom: 0; margin: 0 -18px -22px; padding: 14px 18px 18px; }
 }
 
 @media (prefers-reduced-motion: reduce) {

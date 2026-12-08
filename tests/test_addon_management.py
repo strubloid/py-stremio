@@ -129,8 +129,32 @@ def test_api_lists_and_disables_existing_active_provider_registry(tmp_path, monk
         assert active["manifest"]["name"] == "active"
         assert active["managed"] is False
         assert active["manifest"]["resources"] == ["stream"]
+        assert active["manifest"]["behaviorHints"] == {"configurable": False, "configurationRequired": False}
 
         disabled = client.delete(f"/api/addons/active/{active['instance_id']}")
         assert disabled.status_code == 200
         assert "https://active.example" in get_disabled_addon_urls()
+    close_connection()
+
+
+def test_validate_active_addons_removes_failed_providers_from_registry(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from py_stremio.components.addons import addon_validator
+    from py_stremio.storage.catalog import get_disabled_addon_urls
+    from py_stremio.storage.db import close_connection
+
+    monkeypatch.setenv("PY_STREMIO_DB", str(tmp_path / "validate-active.sqlite"))
+    monkeypatch.setattr("py_stremio.storage.compat._storage_backend", "sqlite")
+    close_connection()
+
+    providers = [
+        SimpleNamespace(name="healthy", get_url=lambda *_args: "https://healthy.example"),
+        SimpleNamespace(name="unavailable", get_url=lambda *_args: "https://unavailable.example"),
+    ]
+    monkeypatch.setattr("py_stremio.components.addons.factory.create_addon_manager", lambda: SimpleNamespace(addons=providers))
+    monkeypatch.setattr(addon_validator, "_check_active_addon", lambda addon: addon.name == "healthy")
+
+    assert addon_validator.validate_active_addons() == (1, 1)
+    assert "https://unavailable.example" in get_disabled_addon_urls()
+    assert "https://healthy.example" not in get_disabled_addon_urls()
     close_connection()

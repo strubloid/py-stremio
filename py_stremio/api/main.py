@@ -1060,6 +1060,7 @@ def installed_addons(authorization: str | None = Header(default=None)) -> dict:
                 "types": ["movie", "series"],
                 "resources": ["stream"],
                 "description": "Registered in py-stremio's active stream provider registry.",
+                "behaviorHints": {"configurable": False, "configurationRequired": False},
             },
         })
     return {"addons": items}
@@ -1496,9 +1497,16 @@ def _run_job(name: str, library_item: dict | None = None) -> None:
                 )
             _publish_download_report(name, report)
         elif name == "validate-addons":
-            from py_stremio.components.addons.addon_validator import validate_and_update
+            from py_stremio.components.addons.addon_validator import validate_active_addons, validate_and_update
 
             validate_and_update(track_status=True)
+            working, failed = validate_active_addons(
+                on_progress=lambda addon_name, done, total, is_working: _publish_job_output(
+                    name,
+                    f"{done}/{total}: {addon_name} {'responding' if is_working else 'removed as unavailable'}",
+                )
+            )
+            _publish_job_output(name, f"Validation complete: {working} active add-on(s) responding; {failed} removed.")
         elif name == "calendar-refresh":
             from py_stremio.services.calendar import refresh_calendar
 
