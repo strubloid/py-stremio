@@ -20,7 +20,7 @@ export function DisneyPlusLayout({
   const continueWatching = series.filter((item) => item.unwatchedDownloaded > 0)
   const count = series.length + movies.length
   return <main className="platform-layout platform-layout--disney-plus">
-    {featured && <FeaturedHero item={featured} items={featuredItems} index={featuredIndex} variant="disney-plus" homeCarousel={section === 'home'} onPrevious={onPreviousFeatured} onNext={onNextFeatured} onSelect={onSelectFeatured} />}
+    {section === 'home' && featured && <FeaturedHero item={featured} items={featuredItems} index={featuredIndex} variant="disney-plus" homeCarousel onPrevious={onPreviousFeatured} onNext={onNextFeatured} onSelect={onSelectFeatured} />}
     <div className="disney-library">
       {section !== 'home' && <LayoutHeading title={title} detail={description} count={count} />}
       {continueWatching.length > 0 && <MediaRail title="Continue Watching" className="disney-large-rail">{continueWatching.map((item) => <SeriesCard key={item.id} item={item} style="collection" onOpen={() => onOpenSeries(item.id)} />)}</MediaRail>}

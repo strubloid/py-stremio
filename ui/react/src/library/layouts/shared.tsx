@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react'
 import type { PointerEvent as ReactPointerEvent, ReactNode } from 'react'
-import { ArrowLeft, ArrowRight, Film, Play } from 'lucide-react'
+import { ArrowLeft, ArrowRight, Check, Film, Play } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Progress } from '@/components/ui/progress'
@@ -105,6 +105,28 @@ function MediaCard({ title, style, eyebrow, detail, posterUrl, backdropUrl, prog
 
 export function FeaturedCard({ item, style = 'poster' }: { item: FeaturedTitle; style?: CardStyle }) {
   return <MediaCard title={item.title} style={style} eyebrow={item.label} detail={item.detail} posterUrl={item.posterUrl} backdropUrl={item.backdropUrl} onOpen={item.onOpen} />
+}
+
+export function BrowsePosterCard({ title, posterUrl, watched, badge, progress, onOpen }: {
+  title: string
+  posterUrl?: string | null
+  watched: boolean
+  badge?: string
+  progress: number
+  onOpen: () => void
+}) {
+  return <article className="browse-poster-card">
+    <Button className="browse-poster-button" variant="ghost" aria-label={`Open ${title}`} onClick={onOpen}>
+      <span className="browse-poster-art">
+        <MediaArtwork src={posterUrl} title={title} />
+        {watched && <span className="browse-poster-watched"><Check size={13} /></span>}
+        {badge && <Badge className="browse-poster-badge" variant="secondary">{badge}</Badge>}
+        <span className="browse-poster-play"><Play size={19} fill="currentColor" /></span>
+        <span className="browse-poster-progress"><span style={{ width: `${progress}%` }} /></span>
+      </span>
+    </Button>
+    <span className="browse-poster-title">{title}</span>
+  </article>
 }
 
 function MediaArtwork({ src, title, priority = false }: { src?: string | null; title: string; priority?: boolean }) {

@@ -223,7 +223,7 @@ def library(authorization: str | None = Header(default=None)) -> dict:
             "kind": "season", "id": row["id"], "title": row["series_title"],
             "series_id": row["series_id"],
             "season": row["season"], "imdb_id": row["imdb_id"],
-            "poster_url": f"/api/artwork/season/{row['id']}?v={_ARTWORK_URL_VERSION}" if row["poster_url"] or row["series_poster_url"] else None,
+            "poster_url": f"/api/artwork/season/{row['id']}?v={_ARTWORK_URL_VERSION}" if row["poster_url"] or row["series_poster_url"] or row["imdb_id"] else None,
             "background_url": f"/api/artwork/series/{row['series_id']}?variant=background&v={_ARTWORK_URL_VERSION}" if row["background_url"] else None,
             "downloaded": downloaded_count, "total": episode_total,
             "missing": missing, "enabled": bool(row["enabled"]),
@@ -241,7 +241,7 @@ def library(authorization: str | None = Header(default=None)) -> dict:
         entries.append({
             "kind": "movie", "id": row["id"], "title": row["title"],
             "imdb_id": row["imdb_id"], "downloaded": downloaded_count,
-            "poster_url": f"/api/artwork/movie/{row['id']}?v={_ARTWORK_URL_VERSION}" if row["poster_url"] else None,
+            "poster_url": f"/api/artwork/movie/{row['id']}?v={_ARTWORK_URL_VERSION}" if row["poster_url"] or row["imdb_id"] else None,
             "background_url": f"/api/artwork/movie/{row['id']}?variant=background&v={_ARTWORK_URL_VERSION}" if row["background_url"] else None,
             "release_date": row["release_date"],
             "total": 1, "missing": max(0, 1 - downloaded_count),
@@ -1094,27 +1094,30 @@ def artwork(
 
     if kind == "series":
         field = "background_url" if variant == "background" else "poster_url"
-        row = fetchone(f"SELECT {field} AS image_url FROM series WHERE id=?", (owner_id,))
+        row = fetchone(f"SELECT {field} AS image_url, imdb_id FROM series WHERE id=?", (owner_id,))
     elif kind == "season":
         row = fetchone(
-            """SELECT COALESCE(seasons.poster_url, series.poster_url) AS image_url
+            """SELECT COALESCE(seasons.poster_url, series.poster_url) AS image_url, series.imdb_id
                FROM seasons JOIN series ON series.id=seasons.series_id WHERE seasons.id=?""",
             (owner_id,),
         )
     elif kind == "movie":
         field = "background_url" if variant == "background" else "poster_url"
-        row = fetchone(f"SELECT {field} AS image_url FROM movies WHERE id=?", (owner_id,))
+        row = fetchone(f"SELECT {field} AS image_url, imdb_id FROM movies WHERE id=?", (owner_id,))
     else:
         field = "thumbnail_url" if variant == "thumbnail" else "NULL"
         row = fetchone(f"SELECT {field} AS image_url FROM calendar_episodes WHERE id=?", (owner_id,))
-    if not row or not row["image_url"]:
+    image_url = row["image_url"] if row else None
+    if not image_url and kind in {"series", "season", "movie"} and variant == "poster" and row and row["imdb_id"]:
+        image_url = f"https://images.metahub.space/poster/medium/{row['imdb_id']}/img"
+    if not image_url:
         raise HTTPException(status_code=404, detail="Artwork is not available")
     try:
-        cached = get_cached_artwork(row["image_url"])
+        cached = get_cached_artwork(image_url)
     except Exception as exc:
         from py_stremio.components.errors import report_error
 
-        report_error(context="load_artwork", exception=exc, url=row["image_url"])
+        report_error(context="load_artwork", exception=exc, url=image_url)
         raise HTTPException(status_code=502, detail="Artwork could not be loaded") from exc
     return FileResponse(cached.path, media_type=cached.media_type, headers={"Cache-Control": "public, max-age=86400"})
 

@@ -529,6 +529,42 @@ def test_library_queues_background_artwork_refresh_for_missing_poster(tmp_path, 
     close_connection()
 
 
+def test_artwork_uses_imdb_poster_when_catalog_has_no_artwork(tmp_path, monkeypatch):
+    monkeypatch.setenv("PY_STREMIO_DB", str(tmp_path / "imdb-artwork.sqlite"))
+    monkeypatch.setattr("py_stremio.storage.compat._storage_backend", "sqlite")
+    close_connection()
+    from py_stremio.api import artwork_cache
+    from py_stremio.api.main import artwork
+
+    requested = []
+    image = tmp_path / "poster.jpg"
+    image.write_bytes(b"poster")
+
+    def get_cached_artwork(url):
+        requested.append(url)
+        return artwork_cache.CachedArtwork(path=image, media_type="image/jpeg")
+
+    monkeypatch.setattr(artwork_cache, "get_cached_artwork", get_cached_artwork)
+
+    with TestClient(app) as client:
+        series_id = get_or_create_series("The Circle", "series/The Circle", "tt9561862")
+        season_id = get_or_create_season(
+            series_id,
+            1,
+            "series/The Circle/s01",
+            {"episode_count": 1, "available_episodes": [1], "enabled": True},
+        )
+
+        library = client.get("/api/library").json()
+        entry = next(item for item in library["entries"] if item["id"] == season_id)
+        response = artwork("season", season_id)
+
+    assert entry["poster_url"].startswith(f"/api/artwork/season/{season_id}?")
+    assert response.path == image
+    assert requested == ["https://images.metahub.space/poster/medium/tt9561862/img"]
+    close_connection()
+
+
 def _redownload_fixture(tmp_path, monkeypatch):
     root = tmp_path / "media"
     season_folder = root / "series" / "Example Show" / "s01"

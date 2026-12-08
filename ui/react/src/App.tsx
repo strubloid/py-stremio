@@ -986,7 +986,7 @@ export function App() {
           </DropdownMenu>
         </div>
       </header>
-      <div className={section === 'home' ? 'home-main' : 'streaming-main'}>
+      <div className={section === 'home' ? 'home-main' : selectedSeries || selectedMovie ? 'streaming-main detail-main' : 'streaming-main'}>
         <ScrollArea className="app-content-scroll">
         {error && <div className="error-banner" role="alert">{error}</div>}
         {loading && !library ? <LoadingLibrary /> : section === 'home' ? <LibraryHome section="home" series={series} movies={movies} spotlight={spotlight} search={search} layout={settings?.library_layout ?? 'stremio'} onOpenSeries={openSeries} onOpenMovie={openMovie} onOpenSpotlight={openSpotlight} onRefreshSpotlight={() => void runJob('calendar-refresh')} />

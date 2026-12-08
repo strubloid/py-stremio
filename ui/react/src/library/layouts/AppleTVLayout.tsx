@@ -19,7 +19,7 @@ export function AppleTVLayout({
   const continueWatching = series.filter((item) => item.unwatchedDownloaded > 0)
   const count = series.length + movies.length
   return <main className="platform-layout platform-layout--apple-tv">
-    {featured && <FeaturedHero item={featured} items={featuredItems} index={featuredIndex} variant="apple-tv" homeCarousel={section === 'home'} onPrevious={onPreviousFeatured} onNext={onNextFeatured} onSelect={onSelectFeatured} />}
+    {section === 'home' && featured && <FeaturedHero item={featured} items={featuredItems} index={featuredIndex} variant="apple-tv" homeCarousel onPrevious={onPreviousFeatured} onNext={onNextFeatured} onSelect={onSelectFeatured} />}
     <section className="apple-library">
       {section !== 'home' && <LayoutHeading title={title} detail={description} count={count} />}
       {continueWatching.length > 0 && <MediaRail title="Up Next" detail="Unwatched episodes already in your library.">{continueWatching.map((item) => <SeriesCard key={item.id} item={item} style="landscape" onOpen={() => onOpenSeries(item.id)} />)}</MediaRail>}

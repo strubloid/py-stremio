@@ -20,7 +20,7 @@ export function NetflixLayout({
   const continueWatching = series.filter((item) => item.unwatchedDownloaded > 0)
   const count = series.length + movies.length
   return <main className="platform-layout platform-layout--netflix">
-    {featured && <FeaturedHero item={featured} items={featuredItems} index={featuredIndex} variant="netflix" homeCarousel={section === 'home'} onPrevious={onPreviousFeatured} onNext={onNextFeatured} onSelect={onSelectFeatured} />}
+    {section === 'home' && featured && <FeaturedHero item={featured} items={featuredItems} index={featuredIndex} variant="netflix" homeCarousel onPrevious={onPreviousFeatured} onNext={onNextFeatured} onSelect={onSelectFeatured} />}
     <div className="netflix-content">{section !== 'home' && <LayoutHeading title={title} detail={description} count={count} />}
       {continueWatching.length > 0 && <MediaRail title="Continue Watching">{continueWatching.map((item) => <SeriesCard key={item.id} item={item} style="landscape" onOpen={() => onOpenSeries(item.id)} />)}</MediaRail>}
       {recent.length > 0 && <MediaRail title="Recently Added" detail="Recent episodes and films from your calendar.">{recent.map((item) => <FeaturedCard key={item.key} item={item} style="poster" />)}</MediaRail>}

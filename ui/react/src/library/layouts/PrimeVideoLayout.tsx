@@ -22,7 +22,7 @@ export function PrimeVideoLayout({
   const count = series.length + movies.length
   return <main className="platform-layout platform-layout--prime-video">
     <div className="prime-discovery-top">
-      {featured && <FeaturedHero item={featured} items={featuredItems} index={featuredIndex} variant="prime-video" homeCarousel={section === 'home'} onPrevious={onPreviousFeatured} onNext={onNextFeatured} onSelect={onSelectFeatured} />}
+      {section === 'home' && featured && <FeaturedHero item={featured} items={featuredItems} index={featuredIndex} variant="prime-video" homeCarousel onPrevious={onPreviousFeatured} onNext={onNextFeatured} onSelect={onSelectFeatured} />}
       <aside className="prime-quick-list"><div className="prime-quick-heading"><div><h2>In your library</h2><p>Recently released titles</p></div><Badge variant="outline">{recent.length}</Badge></div>
         {recent.slice(0, 4).map((item) => <FeaturedCard key={item.key} item={item} style="compact" />)}
         {recent.length === 0 && <p className="prime-quick-empty">Your recent releases will appear here when available.</p>}
