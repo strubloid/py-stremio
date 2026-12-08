@@ -195,9 +195,8 @@ def setup_season_folder(
     title = config.title
 
     season = config.season if config.season is not None else 1
-    if config.episode_count is None:
+    if config.episode_count is None and force_episode is None:
         return None
-
     # ── Experimental addons ──────────────────────────────────────────
     experimental_addons: list[str] | None = None
     if config.experimental_addons_enabled:
@@ -213,8 +212,7 @@ def setup_season_folder(
     start_episode = max(1, config.current_episode_download or 1)
     missing = _missing_episodes(folder_path, config, state, season, existing_episodes)
     if force_episode is not None:
-        known_episodes = set(config.available_episodes or range(1, config.episode_count + 1))
-        missing = [force_episode] if force_episode in known_episodes else []
+        missing = [force_episode]
 
     # ── Resume-first ordering ─────────────────────────────────────────────
     # Sync the in_progress markers with the actual .part files on disk,

@@ -168,6 +168,8 @@ export function SeriesDetail({
   }
 
   const activeEpisodeDetails = episodeDetails.find((item) => item.episode === selectedEpisode)
+  const fallbackEpisodeArtwork = selectedSeason?.poster_url || series.poster_url
+  const selectedEpisodeArtwork = activeEpisodeDetails?.thumbnail_url || fallbackEpisodeArtwork
   const activeEpisodeUpcoming = selectedEpisode !== null && isUpcomingEpisode(selectedEpisode)
   const selectedSourceEpisode = sourceEpisode == null ? null : episodeDetails.find((item) => item.episode === sourceEpisode)
   const selectedSeasonIndex = orderedSeasons.findIndex((season) => season.id === selectedSeason?.id)
@@ -197,7 +199,10 @@ export function SeriesDetail({
 
           <section className="selected-episode-card" aria-live="polite">
             {selectedSeason && selectedEpisode !== null ? <>
-              <div className="selected-episode-art">{(activeEpisodeDetails?.thumbnail_url || series.poster_url) && <img src={activeEpisodeDetails?.thumbnail_url || series.poster_url || ''} alt="" onError={(event) => { event.currentTarget.hidden = true }} />}<span>S{String(selectedSeason.season).padStart(2, '0')}E{String(selectedEpisode).padStart(2, '0')}</span></div>
+              <div className="selected-episode-art">{selectedEpisodeArtwork && <img src={selectedEpisodeArtwork} alt="" onError={(event) => {
+                if (fallbackEpisodeArtwork && selectedEpisodeArtwork !== fallbackEpisodeArtwork) event.currentTarget.src = fallbackEpisodeArtwork
+                else event.currentTarget.hidden = true
+              }} />}<span>S{String(selectedSeason.season).padStart(2, '0')}E{String(selectedEpisode).padStart(2, '0')}</span></div>
               <div className="selected-episode-copy">
                 <p className="detail-kicker">SELECTED EPISODE</p>
                  <h2>{activeEpisodeDetails?.title || `Episode ${selectedEpisode}`}</h2>
@@ -244,7 +249,7 @@ export function SeriesDetail({
                 <div className="episode-source-provider"><strong>{source.name}</strong><Badge variant="outline">{source.streams.length} {source.streams.length === 1 ? 'stream' : 'streams'}</Badge></div>
                 {source.streams.map((stream, index) => <article className="episode-source-row" key={`${source.addon_url}-${stream.title}-${index}`}>
                   <div className="episode-source-copy"><strong>{stream.quality}</strong><span>{stream.title}</span><small>{[stream.seeders != null ? `${stream.seeders} seeders` : '', stream.audio_tracks.length ? `Audio ${stream.audio_tracks.map((track) => track.language ?? track.lang ?? 'unknown').join(', ')}` : '', stream.subtitle_tracks.length ? `Subtitles ${stream.subtitle_tracks.map((track) => track.language ?? track.lang ?? 'unknown').join(', ')}` : ''].filter(Boolean).join(' · ')}</small></div>
-                  <Button className="episode-source-download" size="sm" aria-label={`Download from ${source.name}`} disabled={sourceDownloadBusy || busyEpisode === sourceEpisode} onClick={() => { setSelectedAddon(source.addon_url); onDownloadFromSource(selectedSeason, sourceEpisode, source.addon_url) }}><ArrowDownToLine data-icon="inline-start" size={14} />Download</Button>
+                  <Button className="episode-source-download" size="icon-sm" aria-label={`Download from ${source.name}`} disabled={sourceDownloadBusy || busyEpisode === sourceEpisode} onClick={() => { setSelectedAddon(source.addon_url); onDownloadFromSource(selectedSeason, sourceEpisode, source.addon_url) }}><ArrowDownToLine size={15} /></Button>
                 </article>)}
               </section>)}
             </div>
@@ -267,10 +272,14 @@ export function SeriesDetail({
                   const failed = !file && history?.attempts.some((attempt) => attempt.episode === episode && attempt.success === 0)
                   const watched = history?.watched_episodes.includes(episode) ?? selectedSeason.watched_episodes?.includes(episode) ?? false
                   const detail = episodeDetails.find((item) => item.episode === episode)
-                  const thumbnail = detail?.thumbnail_url || selectedSeason.poster_url || series.poster_url
+                  const fallbackThumbnail = selectedSeason.poster_url || series.poster_url
+                  const thumbnail = detail?.thumbnail_url || fallbackThumbnail
                   return <Button className={`episode-browser-row${selectedEpisode === episode ? ' episode-browser-row--active' : ''}`} variant="ghost" key={episode} onClick={() => showEpisodeSources(episode)}>
                     <span className={`episode-state${file ? ' episode-state--downloaded' : failed ? ' episode-state--failed' : ''}`} />
-                    <span className="episode-row-art">{thumbnail && <img src={thumbnail} alt="" onError={(event) => { event.currentTarget.hidden = true }} />}<strong>{String(episode).padStart(2, '0')}</strong></span>
+                    <span className="episode-row-art">{thumbnail && <img src={thumbnail} alt="" onError={(event) => {
+                      if (fallbackThumbnail && thumbnail !== fallbackThumbnail) event.currentTarget.src = fallbackThumbnail
+                      else event.currentTarget.hidden = true
+                    }} />}<strong>{String(episode).padStart(2, '0')}</strong></span>
                     <span className="episode-row-name"><span>{detail?.title || `Episode ${episode}`}<small>{detail?.release_at ? new Date(detail.release_at).toLocaleDateString() : ''}</small></span></span>
                     {isUpcomingEpisode(episode) ? <Badge className="episode-upcoming-badge" variant="outline">UPCOMING</Badge> : watched && <Check size={14} className="episode-watched-mark" />}
                     {busyEpisode === episode && <span className="episode-queued">Queued</span>}

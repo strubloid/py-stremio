@@ -35,9 +35,15 @@ def test_completed_library_update_returns_progress_lines(tmp_path, monkeypatch):
             progress_callback("Updated series metadata: Example Show S01")
             return 1
 
+    def run_calendar_downloads(quiet, force_refresh, progress_callback):
+        assert quiet is True
+        assert force_refresh is False
+        progress_callback({"type": "calendar_episode_completed", "season": 1, "episode": 1})
+        return {"completed": 1, "refreshed": 1, "refresh_failed": 0, "evaluated": 1, "failed": 0, "already_present": 0}
+
     monkeypatch.setattr(
         "py_stremio.app.AppService",
-        lambda: SimpleNamespace(scanner=Scanner(), metadata=Metadata()),
+        lambda: SimpleNamespace(scanner=Scanner(), metadata=Metadata(), run_calendar_downloads=run_calendar_downloads),
     )
 
     try:
@@ -50,6 +56,8 @@ def test_completed_library_update_returns_progress_lines(tmp_path, monkeypatch):
             messages = [line["message"] for line in completed["output"]]
             assert "Scanning series seasons and movies" in messages
             assert "Refreshing series metadata: Example Show S01" in messages
+            assert "S01E01: completed" in messages
+            assert any("1 calendar episode(s) downloaded" in message for message in messages)
             assert "✓ Job completed" in messages
             metadata_row = next(line["item"] for line in completed["output"] if line.get("item"))
             assert metadata_row["title"] == "Example Show"

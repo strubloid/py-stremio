@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Activity, ArrowDownToLine, CalendarDays, Library, Newspaper, Search, Settings2, Trash2, Tv } from 'lucide-react'
+import { Activity, ArrowDownToLine, CalendarDays, Library, Newspaper, Puzzle, Search, Settings2, Trash2, Tv } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -43,6 +43,7 @@ import type { SettingsUpdate, SettingsValues } from '@/settings/SettingsPage'
 import { DownloadPage } from '@/download/DownloadPage'
 import { NewsPage } from '@/news/NewsPage'
 import type { NewsItem } from '@/news/NewsPage'
+import { AddonsPage } from '@/addons/AddonsPage'
 import './App.css'
 
 type LibraryResponse = { entries: LibraryEntry[]; series_seasons: number; movies: number; missing: number; known_seasons?: { series_id: number; seasons: KnownSeason[] }[] }
@@ -111,6 +112,7 @@ export function App() {
     if (path === '/settings') return 'settings'
     if (path === '/download') return 'download'
     if (path === '/news') return 'news'
+    if (path === '/addons') return 'addons'
     if (path === '/libray' || path === '/library') return 'library'
     return 'home'
   })
@@ -277,8 +279,9 @@ export function App() {
           : path === '/settings' ? 'settings'
             : path === '/download' ? 'download'
               : path === '/news' ? 'news'
-                : path === '/libray' || path === '/library' ? 'library'
-                  : 'home')
+                : path === '/addons' ? 'addons'
+                  : path === '/libray' || path === '/library' ? 'library'
+                    : 'home')
     }
     window.addEventListener('popstate', syncSectionFromPath)
     return () => window.removeEventListener('popstate', syncSectionFromPath)
@@ -888,13 +891,14 @@ export function App() {
   }
 
   const handleSectionChange = (value: string) => {
-    if (value === 'home' || value === 'series' || value === 'movies' || value === 'library' || value === 'calendar' || value === 'activity' || value === 'download' || value === 'news' || value === 'settings') {
+    if (value === 'home' || value === 'series' || value === 'movies' || value === 'library' || value === 'calendar' || value === 'activity' || value === 'download' || value === 'news' || value === 'settings' || value === 'addons') {
       const path = value === 'series' ? '/series'
         : value === 'movies' ? '/films'
           : value === 'settings' ? '/settings'
             : value === 'download' ? '/download'
               : value === 'news' ? '/news'
-                : value === 'library' ? '/libray'
+                : value === 'addons' ? '/addons'
+                  : value === 'library' ? '/libray'
                   : '/'
       window.history.pushState({}, '', path)
       setSection(value)
@@ -931,6 +935,7 @@ export function App() {
                   { value: 'calendar', label: 'Calendar', icon: CalendarDays },
                   { value: 'activity', label: 'Activity', icon: Activity },
                   { value: 'news', label: 'News', icon: Newspaper },
+                  { value: 'addons', label: 'Add-ons', icon: Puzzle },
                   { value: 'settings', label: 'Settings', icon: Settings2 },
                 ] as const).map(({ value, label, icon: Icon }) => (
                   <SidebarMenuItem key={value}>
@@ -1029,7 +1034,7 @@ export function App() {
               onRedownload={() => void redownload({ id: selectedMovie.id, kind: 'movie' })}
                /> : <LibraryHome section="movies" series={series} movies={movies} spotlight={spotlight} search={search} layout={settings?.library_layout ?? 'stremio'} onOpenSeries={openSeries} onOpenMovie={openMovie} onOpenSpotlight={openSpotlight} onRefreshSpotlight={() => void runJob('calendar-refresh')} />
             : section === 'download' ? <DownloadPage entries={library?.entries ?? []} events={events} jobOutput={jobOutput} running={Boolean(jobs?.active.some((job) => job.job === 'download' || job.job === 'download-quick'))} updating={Boolean(jobs?.active.some((job) => job.job === 'configs'))} downloadRunning={Boolean(jobs?.active.some((job) => job.job === 'download' || job.job === 'download-quick'))} stopping={Boolean(jobs?.active.some((job) => (job.job === 'download' || job.job === 'download-quick') && job.status === 'stopping'))} onStopDownloads={() => void stopDownloads()} busy={busyAction !== null} downloadThreads={settings?.download_threads ?? 2} onDownloadThreadsChange={updateDownloadThreads} activeWorkers={controls?.threads ?? null} onActiveWorkersChange={(threads) => void updateControls({ threads })} onStart={(job) => void runJob(job)} onStartItem={(item, addonUrl, episode) => void runJob('download-quick', item, addonUrl, episode)} token={token} audioLanguage={settings?.preferred_audio_language ?? 'english'} subtitleLanguages={settings?.preferred_subtitle_languages ?? ['english']} />
-                : section === 'news' ? <NewsPage
+                 : section === 'addons' ? <AddonsPage token={token} /> : section === 'news' ? <NewsPage
                   items={newsItems}
                   loading={newsLoading}
                   error={newsError}

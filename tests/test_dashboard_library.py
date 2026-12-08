@@ -133,6 +133,41 @@ def test_season_episode_metadata_includes_titles_and_thumbnail_artwork(tmp_path,
     close_connection()
 
 
+def test_library_counts_aired_calendar_episodes_missing_from_config_metadata(tmp_path, monkeypatch):
+    monkeypatch.setenv("PY_STREMIO_DB", str(tmp_path / "calendar-library.sqlite"))
+    monkeypatch.setattr("py_stremio.storage.compat._storage_backend", "sqlite")
+    monkeypatch.setattr("py_stremio.api.main._schedule_artwork_refresh", lambda: None)
+    close_connection()
+
+    with TestClient(app) as client:
+        series_id = get_or_create_series("Example Show", "series/Example Show")
+        season_id = get_or_create_season(series_id, 1, "series/Example Show/s01", {
+            "episode_count": 2,
+            "available_episodes": [1, 2],
+        })
+        with transaction() as conn:
+            conn.execute(
+                """INSERT INTO calendar_episodes
+                   (series_id, season, episode, title, release_at)
+                   VALUES (?, 1, 3, 'New Episode', ?)""",
+                (series_id, "2020-01-01T00:00:00+00:00"),
+            )
+        upsert_files("season", season_id, [{
+            "rel_path": "Example.Show.S01E01.mkv",
+            "episode": 1,
+            "is_part": False,
+        }])
+
+        response = client.get("/api/library")
+
+    season = next(item for item in response.json()["entries"] if item["id"] == season_id)
+    assert season["episode_numbers"] == [1, 2, 3]
+    assert season["total"] == 3
+    assert season["downloaded"] == 1
+    assert season["missing"] == 2
+    close_connection()
+
+
 def test_season_episode_endpoint_refreshes_stale_calendar_before_returning_upcoming(tmp_path, monkeypatch):
     monkeypatch.setenv("PY_STREMIO_DB", str(tmp_path / "stale-calendar.sqlite"))
     monkeypatch.setenv("PY_STREMIO_API_TOKEN", "test-token")
@@ -529,7 +564,7 @@ def test_library_queues_background_artwork_refresh_for_missing_poster(tmp_path, 
     close_connection()
 
 
-def test_artwork_uses_imdb_poster_when_catalog_has_no_artwork(tmp_path, monkeypatch):
+def test_artwork_falls_back_to_imdb_poster_when_stored_poster_fails(tmp_path, monkeypatch):
     monkeypatch.setenv("PY_STREMIO_DB", str(tmp_path / "imdb-artwork.sqlite"))
     monkeypatch.setattr("py_stremio.storage.compat._storage_backend", "sqlite")
     close_connection()
@@ -542,12 +577,15 @@ def test_artwork_uses_imdb_poster_when_catalog_has_no_artwork(tmp_path, monkeypa
 
     def get_cached_artwork(url):
         requested.append(url)
+        if url == "https://images.example/stale.jpg":
+            raise ValueError("Stored artwork is unavailable")
         return artwork_cache.CachedArtwork(path=image, media_type="image/jpeg")
 
     monkeypatch.setattr(artwork_cache, "get_cached_artwork", get_cached_artwork)
 
     with TestClient(app) as client:
-        series_id = get_or_create_series("The Circle", "series/The Circle", "tt9561862")
+        series_id = get_or_create_series("The Circle", "series/The Circle", "tt9581768")
+        update_series_artwork(series_id, "https://images.example/stale.jpg")
         season_id = get_or_create_season(
             series_id,
             1,
@@ -561,7 +599,10 @@ def test_artwork_uses_imdb_poster_when_catalog_has_no_artwork(tmp_path, monkeypa
 
     assert entry["poster_url"].startswith(f"/api/artwork/season/{season_id}?")
     assert response.path == image
-    assert requested == ["https://images.metahub.space/poster/medium/tt9561862/img"]
+    assert requested == [
+        "https://images.example/stale.jpg",
+        "https://images.metahub.space/poster/medium/tt9581768/img",
+    ]
     close_connection()
 
 

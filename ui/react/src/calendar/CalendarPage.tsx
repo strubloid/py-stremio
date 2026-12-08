@@ -16,6 +16,13 @@ export type CalendarEvent = {
   thumbnail_url: string | null
   poster_url: string | null
   image_url: string | null
+  status: string | null
+  display_status: string
+  completed_at: string | null
+  verified_at: string | null
+  next_attempt_at: string | null
+  last_error_code: string | null
+  schedule_stale: boolean
 }
 
 export type CalendarData = {
@@ -24,6 +31,7 @@ export type CalendarData = {
   events: CalendarEvent[]
   last_refreshed: string | null
   needs_refresh: boolean
+  refresh_status: { series_id: number; series_title: string; last_refreshed: string | null; last_attempted: string | null; error_code: string | null; coverage: string }[]
 }
 
 type Props = {
@@ -94,7 +102,7 @@ export function CalendarPage({ month, selectedDate, data, loading, refreshing, o
       </div>
     </header>
 
-    {data?.needs_refresh && <p className="calendar-hint">Release dates may be out of date. Refresh to check Cinemeta for recent schedule changes.</p>}
+    {data?.needs_refresh && <p className="calendar-hint">Release dates may be out of date. Refresh to check Cinemeta for recent schedule changes. {data.refresh_status.filter((item) => item.coverage === 'stale').length > 0 && `${data.refresh_status.filter((item) => item.coverage === 'stale').length} series refresh failed; cached dates are retained.`}</p>}
     <div className="calendar-layout">
       <section className="calendar-board" aria-label={`${monthTitle} release dates`}>
         <div className="calendar-weekdays">{['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'].map((day) => <span key={day}><span className="calendar-weekday-full">{day}</span><span className="calendar-weekday-short">{day.slice(0, 3)}</span></span>)}</div>
@@ -124,7 +132,7 @@ export function CalendarPage({ month, selectedDate, data, loading, refreshing, o
             <header className="agenda-day-heading"><h3>{new Date(`${day}T00:00:00`).toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' })}</h3>{isSelected && <Badge variant="outline">Selected</Badge>}</header>
             {dayEvents.length ? <div className="agenda-day-events">{dayEvents.map((event) => <article className="agenda-event" key={event.id}>
               {event.image_url && <img src={event.image_url} alt="" loading="lazy" onError={(error) => { error.currentTarget.hidden = true }} />}
-              <div><Badge variant="outline">S{String(event.season).padStart(2, '0')}E{String(event.episode).padStart(2, '0')}</Badge><h4>{event.title || event.series_title}</h4><p>{event.series_title}</p>{event.overview && <small>{event.overview}</small>}</div>
+              <div><Badge variant="outline">S{String(event.season).padStart(2, '0')}E{String(event.episode).padStart(2, '0')}</Badge> <Badge variant={event.display_status === 'downloaded' ? 'secondary' : 'outline'}>{event.display_status.replaceAll('_', ' ')}</Badge><h4>{event.title || event.series_title}</h4><p>{event.series_title}</p>{event.overview && <small>{event.overview}</small>}{event.verified_at && <small> Last verified {new Date(event.verified_at).toLocaleString()}</small>}{event.schedule_stale && <small> Schedule data may be stale.</small>}</div>
             </article>)}</div> : <div className="agenda-empty"><p>No cataloged episodes on this date.</p></div>}
           </section>
         }) : <div className="agenda-empty"><p>No cataloged episodes on this date.</p>{data?.last_refreshed && <small>Last checked {new Date(data.last_refreshed).toLocaleString()}</small>}</div>}

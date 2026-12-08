@@ -3,11 +3,14 @@ from __future__ import annotations
 
 import asyncio
 import hmac
+import hashlib
 import json
 import os
 import queue
+import secrets
 import shutil
 import threading
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Literal
@@ -31,6 +34,22 @@ _ALLOWED_JOBS = ("configs", "download", "download-quick", "validate-addons", "di
 _ARTWORK_URL_VERSION = "3"
 _artwork_refresh_lock = threading.Lock()
 _artwork_refresh_running = False
+_addon_previews: dict[str, tuple[float, str, dict]] = {}
+_active_addon_id_key = secrets.token_bytes(32)
+
+
+def _active_addon_id(url: str) -> str:
+    return hmac.new(_active_addon_id_key, url.encode("utf-8"), hashlib.sha256).hexdigest()[:32]
+
+
+def _addon_identity_url(url: str) -> str:
+    from urllib.parse import urlsplit, urlunsplit
+
+    parts = urlsplit(url)
+    path = parts.path.rstrip("/")
+    if path.endswith("/manifest.json"):
+        path = path.removesuffix("/manifest.json").rstrip("/")
+    return urlunsplit((parts.scheme, parts.netloc, path, parts.query, ""))
 
 
 class ControlRequest(BaseModel):
@@ -74,6 +93,14 @@ class SeriesLanguagePreferences(BaseModel):
 
 class DeleteEpisodeFileRequest(BaseModel):
     episode: int = Field(ge=1)
+
+
+class AddonPreviewRequest(BaseModel):
+    url: str = Field(min_length=1, max_length=2048)
+
+
+class AddonInstallRequest(BaseModel):
+    preview_id: str
 
 
 class SettingsUpdate(BaseModel):
@@ -213,11 +240,15 @@ def library(authorization: str | None = Header(default=None)) -> dict:
     missing_total = 0
     for row in seasons:
         available = _decode_json(row["available_episodes"], None)
-        episode_total = len(available) if available else int(row["episode_count"] or 0)
+        configured_episodes = set(available or range(1, int(row["episode_count"] or 0) + 1))
         upcoming = sorted(upcoming_by_season.get((row["series_id"], row["season"]), set()))
-        known_episodes = set(available or range(1, episode_total + 1)) | set(upcoming)
+        released = seasons_by_series.get(row["series_id"], {}).get(row["season"], set())
+        known_episodes = configured_episodes | released | set(upcoming)
+        download_candidates = configured_episodes | released
+        episode_total = len(download_candidates)
         downloaded_count = downloaded_by_owner.get(("season", row["id"]), 0)
-        missing = max(0, episode_total - downloaded_count)
+        downloaded_episode_set = set(downloaded_episodes.get(row["id"], []))
+        missing = len(download_candidates - downloaded_episode_set)
         missing_total += missing
         entries.append({
             "kind": "season", "id": row["id"], "title": row["series_title"],
@@ -723,6 +754,7 @@ def remove_library_item(
             for season_id in season_ids:
                 for table in ("files", "attempts", "episode_watch_state", "owner_state"):
                     conn.execute(f"DELETE FROM {table} WHERE owner_kind = 'season' AND owner_id = ?", (season_id,))
+            conn.execute("DELETE FROM episode_download_state WHERE series_id = ?", (item_id,))
             conn.execute("DELETE FROM calendar_episodes WHERE series_id = ?", (item_id,))
             conn.execute("DELETE FROM calendar_sync WHERE series_id = ?", (item_id,))
             conn.execute("DELETE FROM seasons WHERE series_id = ?", (item_id,))
@@ -980,7 +1012,7 @@ def addons(authorization: str | None = Header(default=None)) -> dict:
     return {"addons": items}
 
 
-@app.delete("/api/addons/{addon_id}")
+@app.delete("/api/addons/{addon_id:int}")
 def remove_failed_addon(addon_id: int, authorization: str | None = Header(default=None)) -> dict:
     _authorize(authorization)
     from py_stremio.storage.db import fetchone
@@ -993,6 +1025,107 @@ def remove_failed_addon(addon_id: int, authorization: str | None = Header(defaul
         raise HTTPException(status_code=409, detail="Only failed addons can be removed")
     disable_addon(addon["url"])
     return {"id": addon_id, "status": "disabled"}
+
+
+@app.get("/api/addons/installed")
+def installed_addons(authorization: str | None = Header(default=None)) -> dict:
+    _authorize(authorization)
+    from py_stremio.components.addons.management import list_installed
+    from py_stremio.components.errors.error_reporter import redact_url
+    from py_stremio.components.addons.factory import create_addon_manager
+    from py_stremio.components.addons.manager import _addon_url
+
+    descriptors = list_installed()
+    by_transport = {_addon_identity_url(item["transport_url"]): item for item in descriptors}
+    items = [{
+        "instance_id": item["instance_id"],
+        "url": redact_url(item["transport_url"]),
+        "source": item["source"],
+        "managed": True,
+        "manifest": item["manifest"],
+    } for item in descriptors]
+    for provider in create_addon_manager().addons:
+        url = _addon_url(provider)
+        if _addon_identity_url(url) in by_transport:
+            continue
+        provider_type = type(provider)
+        items.append({
+            "instance_id": _active_addon_id(url),
+            "url": redact_url(url),
+            "source": "custom" if provider_type.__name__ == "UrlAddon" else "application",
+            "managed": False,
+            "manifest": {
+                "id": f"{provider_type.__module__}.{provider_type.__name__}",
+                "name": getattr(provider, "name", provider_type.__name__),
+                "types": ["movie", "series"],
+                "resources": ["stream"],
+                "description": "Registered in py-stremio's active stream provider registry.",
+            },
+        })
+    return {"addons": items}
+
+
+@app.post("/api/addons/preview")
+def preview_addon(request: AddonPreviewRequest, authorization: str | None = Header(default=None)) -> dict:
+    _authorize(authorization)
+    from py_stremio.components.addons.management import preview_manifest
+
+    try:
+        url, manifest = preview_manifest(request.url)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
+    except Exception:
+        raise HTTPException(status_code=422, detail="The manifest could not be fetched safely.") from None
+    preview_id = str(uuid4())
+    _addon_previews[preview_id] = (time.monotonic() + 300, url, manifest)
+    for key, value in tuple(_addon_previews.items()):
+        if value[0] < time.monotonic():
+            _addon_previews.pop(key, None)
+    from py_stremio.components.errors.error_reporter import redact_url
+    from py_stremio.components.addons.management import list_installed
+    already_installed = any(item["transport_url"] == url for item in list_installed())
+    return {"preview_id": preview_id, "url": redact_url(url), "manifest": manifest, "already_installed": already_installed}
+
+
+@app.post("/api/addons/install")
+def install_addon(request: AddonInstallRequest, authorization: str | None = Header(default=None)) -> dict:
+    _authorize(authorization)
+    preview = _addon_previews.pop(request.preview_id, None)
+    if preview is None or preview[0] < time.monotonic():
+        raise HTTPException(status_code=410, detail="This preview expired. Preview the manifest again.")
+    _, url, manifest = preview
+    if manifest["behaviorHints"]["configurationRequired"]:
+        raise HTTPException(status_code=409, detail="This add-on requires configuration, which is not supported by this dashboard yet.")
+    from py_stremio.components.addons.management import install
+    from py_stremio.components.errors.error_reporter import redact_url
+    descriptor = install(url, manifest)
+    return {"instance_id": descriptor["instance_id"], "already_installed": descriptor["already_installed"], "manifest": descriptor["manifest"], "url": redact_url(url)}
+
+
+@app.delete("/api/addons/installed/{instance_id}")
+def uninstall_addon(instance_id: str, authorization: str | None = Header(default=None)) -> dict:
+    _authorize(authorization)
+    from py_stremio.components.addons.management import uninstall
+
+    if not uninstall(instance_id):
+        raise HTTPException(status_code=404, detail="Installed add-on not found.")
+    return {"instance_id": instance_id, "status": "removed"}
+
+
+@app.delete("/api/addons/active/{provider_id}")
+def disable_active_addon(provider_id: str, authorization: str | None = Header(default=None)) -> dict:
+    _authorize(authorization)
+    from py_stremio.components.addons.factory import create_addon_manager
+    from py_stremio.components.addons.manager import _addon_url
+    from py_stremio.storage.catalog import disable_addon, upsert_addon
+
+    for provider in create_addon_manager().addons:
+        url = _addon_url(provider)
+        if hmac.compare_digest(_active_addon_id(url), provider_id):
+            if not disable_addon(url):
+                upsert_addon(url, status="disabled")
+            return {"instance_id": provider_id, "status": "disabled"}
+    raise HTTPException(status_code=404, detail="Active provider not found.")
 
 
 @app.get("/api/calendar")
@@ -1108,17 +1241,26 @@ def artwork(
         field = "thumbnail_url" if variant == "thumbnail" else "NULL"
         row = fetchone(f"SELECT {field} AS image_url FROM calendar_episodes WHERE id=?", (owner_id,))
     image_url = row["image_url"] if row else None
-    if not image_url and kind in {"series", "season", "movie"} and variant == "poster" and row and row["imdb_id"]:
-        image_url = f"https://images.metahub.space/poster/medium/{row['imdb_id']}/img"
-    if not image_url:
+    image_urls = [image_url] if image_url else []
+    if kind in {"series", "season", "movie"} and variant == "poster" and row and row["imdb_id"]:
+        imdb_poster_url = f"https://images.metahub.space/poster/medium/{row['imdb_id']}/img"
+        if imdb_poster_url not in image_urls:
+            image_urls.append(imdb_poster_url)
+    if not image_urls:
         raise HTTPException(status_code=404, detail="Artwork is not available")
-    try:
-        cached = get_cached_artwork(image_url)
-    except Exception as exc:
+    cached = None
+    artwork_error = None
+    for candidate_url in image_urls:
+        try:
+            cached = get_cached_artwork(candidate_url)
+            break
+        except Exception as exc:
+            artwork_error = exc
+    if cached is None:
         from py_stremio.components.errors import report_error
 
-        report_error(context="load_artwork", exception=exc, url=image_url)
-        raise HTTPException(status_code=502, detail="Artwork could not be loaded") from exc
+        report_error(context="load_artwork", exception=artwork_error, url=image_urls[-1])
+        raise HTTPException(status_code=502, detail="Artwork could not be loaded") from artwork_error
     return FileResponse(cached.path, media_type=cached.media_type, headers={"Cache-Control": "public, max-age=86400"})
 
 
@@ -1274,52 +1416,40 @@ def _run_job(name: str, library_item: dict | None = None) -> None:
                 folders,
                 progress_callback=lambda message: _publish_job_output(name, message),
             )
-            _publish_job_output(name, f"Library update complete ({updated} metadata record(s) updated)")
-        elif name == "download":
-            _publish_job_output(name, "Scanning folders and checking for new seasons")
-            folders = service.scanner.run(progress_callback=lambda message: _publish_job_output(name, message))
-            if _job_stop_requested(name):
-                status = "interrupted"
-                return
-            _publish_job_output(name, f"Found {len(folders)} managed folder(s); refreshing metadata")
-            service.metadata.run(
-                folders=folders,
+            calendar_result = service.run_calendar_downloads(
                 quiet=True,
-                progress_callback=lambda message: _publish_job_output(name, message),
-                item_callback=lambda item: _publish_job_output(
+                force_refresh=False,
+                progress_callback=lambda event: _publish_job_output(
                     name,
-                    f"{item['status']}: {item['title']} {item['season']}",
-                    item=item,
+                    f"S{event['season']:02d}E{event['episode']:02d}: {event['type'].removeprefix('calendar_episode_')}",
+                    item=event,
                 ),
-                clear_shutdown_flag=False,
             )
-            if _job_stop_requested(name):
-                status = "interrupted"
-                return
-            service.scanner.sync_catalog(
-                folders,
-                progress_callback=lambda message: _publish_job_output(name, message),
+            _publish_job_output(
+                name,
+                f"Library update complete ({updated} metadata record(s) updated; "
+                f"{calendar_result['completed']} calendar episode(s) downloaded)",
             )
-            _publish_job_output(name, "Validating addon URLs")
-            from py_stremio.components.addons.addon_validator import validate_and_update
-
-            validate_and_update()
-            if _job_stop_requested(name):
-                status = "interrupted"
-                return
-            _publish_job_output(name, f"Starting downloads for {len(folders)} managed folder(s)")
-            from py_stremio.components.reports.output_writer import suppress_all_output
-
-            with suppress_all_output():
-                report = service.downloader.run(
-                    folders=folders,
-                    quiet=True,
-                    max_workers=settings.DOWNLOAD_THREADS,
-                    progress_callback=lambda event: _store_download_progress(name, event),
-                    terminal_output=False,
-                    clear_shutdown_flag=False,
-                )
-            _publish_download_report(name, report)
+        elif name == "download":
+            _publish_job_output(name, "Refreshing release schedules and checking overdue episodes")
+            result = service.run_calendar_downloads(
+                quiet=True,
+                force_refresh=True,
+                progress_callback=lambda event: _publish_job_output(
+                    name,
+                    f"S{event['season']:02d}E{event['episode']:02d}: {event['type'].removeprefix('calendar_episode_')}",
+                    item=event,
+                ),
+            )
+            _publish_job_output(
+                name,
+                "Calendar download summary: "
+                f"{result['refreshed']} series refreshed · {result['refresh_failed']} refresh failures · "
+                f"{result['evaluated']} candidates · {result['admitted']} admitted · "
+                f"{result['already_active']} already active · {result['completed']} completed · "
+                f"{result['failed']} retryable failures · {result['already_present']} already present · "
+                f"{result['needs_review']} needs review",
+            )
         elif name == "download-quick":
             _publish_job_output(name, "Preparing the requested download")
             from py_stremio.components.reports.output_writer import suppress_all_output

@@ -170,6 +170,7 @@ def sync_catalog_from_folders(
         for row in stale_series:
             if conn.execute("SELECT 1 FROM seasons WHERE series_id=? LIMIT 1", (row["id"],)).fetchone():
                 continue
+            conn.execute("DELETE FROM episode_download_state WHERE series_id=?", (row["id"],))
             conn.execute("DELETE FROM calendar_episodes WHERE series_id=?", (row["id"],))
             conn.execute("DELETE FROM calendar_sync WHERE series_id=?", (row["id"],))
             conn.execute("DELETE FROM series WHERE id=?", (row["id"],))

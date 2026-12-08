@@ -161,8 +161,7 @@ class AppService:
         if "--download-all" in args:
             self._banner()
             print(_c("  note: --download-all is now an alias for --download (ensure-fresh + download). Use --run for the full pipeline.", YELLOW))
-            folders = self.ensure_fresh(quiet=True)
-            self.downloader.run(folders=folders, quiet=True, max_workers=max_workers, speed_percent=speed_percent)
+            self.run_calendar_downloads(quiet=True, force_refresh=False, max_workers=max_workers, speed_percent=speed_percent)
             print_error_summary()
             return
 
@@ -174,8 +173,7 @@ class AppService:
         # download-only behaviour preserved for backwards compat.
         if "--download" in args:
             self._banner()
-            folders = self.ensure_fresh(quiet=True)
-            self.downloader.run(folders=folders, quiet=True, max_workers=max_workers, speed_percent=speed_percent)
+            self.run_calendar_downloads(quiet=True, force_refresh=False, max_workers=max_workers, speed_percent=speed_percent)
             print_error_summary()
             return
 
@@ -290,7 +288,13 @@ class AppService:
 
         # 3. Download missing items
         if download:
-            self.downloader.run(folders, quiet=quiet, max_workers=max_workers, speed_percent=speed_percent)
+            self.run_calendar_downloads(
+                quiet=quiet,
+                progress_callback=None,
+                force_refresh=True,
+                max_workers=max_workers,
+                speed_percent=speed_percent,
+            )
 
         print_error_summary()
 
@@ -328,6 +332,32 @@ class AppService:
                 DIM,
             ))
         return folders
+
+    def run_calendar_downloads(
+        self,
+        quiet: bool = True,
+        progress_callback=None,
+        force_refresh: bool = False,
+        max_workers: int | None = None,
+        speed_percent: int | None = None,
+    ) -> dict:
+        """Use release candidates in SQLite mode, retaining config fallback for unlisted seasons."""
+        from py_stremio.storage.compat import use_sqlite
+
+        if not use_sqlite():
+            folders = self.ensure_fresh(quiet=quiet)
+            return {"legacy_report": self.downloader.run(
+                folders=folders,
+                quiet=quiet,
+                max_workers=max_workers or settings.DOWNLOAD_THREADS,
+                speed_percent=speed_percent,
+            )}
+
+        from py_stremio.services.calendar import update_calendar_downloads
+        from py_stremio.services.ensure import EnsureFreshService
+
+        EnsureFreshService(self.metadata).run(quiet=quiet)
+        return update_calendar_downloads(force_refresh=force_refresh, progress_callback=progress_callback)
 
     def _print_jobs(self) -> None:
         """Print the cron job_runs log entries recorded by job_run()."""

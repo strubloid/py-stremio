@@ -235,10 +235,17 @@ def _remove_disabled_addons(manager: AddonManager) -> None:
 
     try:
         disabled = {normalize_manifest_url(url) for url in get_disabled_addon_urls()}
+        from py_stremio.components.addons.management import list_installed
+
+        installed = {normalize_manifest_url(item["transport_url"]) for item in list_installed()}
     except Exception:
         return
     if disabled:
-        manager.addons = [addon for addon in manager.addons if normalize_manifest_url(_addon_url(addon)) not in disabled]
+        manager.addons = [
+            addon for addon in manager.addons
+            if normalize_manifest_url(_addon_url(addon)) not in disabled
+            or normalize_manifest_url(_addon_url(addon)) in installed
+        ]
 
 
 def create_addon_manager() -> AddonManager:
@@ -282,6 +289,19 @@ def create_addon_manager() -> AddonManager:
 
     # 3. Apply the RD key to all addons
     _apply_api_key(manager, api_key)
+    from py_stremio.components.addons.management import list_installed
+
+    registered_urls = {_addon_url(addon) for addon in manager.addons}
+    for descriptor in list_installed():
+        url = descriptor["transport_url"]
+        resources = descriptor["manifest"].get("resources", [])
+        supports_streams = any(
+            resource == "stream" if isinstance(resource, str) else isinstance(resource, dict) and resource.get("name") == "stream"
+            for resource in resources
+        )
+        if supports_streams and url not in registered_urls:
+            manager.register(UrlAddon(url))
+            registered_urls.add(url)
     _remove_disabled_addons(manager)
     return manager
 

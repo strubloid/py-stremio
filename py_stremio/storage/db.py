@@ -11,7 +11,7 @@ from typing import Any
 from py_stremio.components.configs.app_settings import settings
 
 
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 9
 
 SCHEMA_SQL = """
 -- catalog metadata / schema version
@@ -122,6 +122,14 @@ CREATE TABLE addons (
     downloads_completed  INTEGER DEFAULT 0
 );
 
+CREATE TABLE installed_addons (
+    instance_id TEXT PRIMARY KEY,
+    transport_url TEXT UNIQUE NOT NULL,
+    manifest_json TEXT NOT NULL,
+    source TEXT NOT NULL DEFAULT 'manual',
+    installed_at TEXT NOT NULL
+);
+
 CREATE TABLE job_runs (
     id           INTEGER PRIMARY KEY,
     job          TEXT NOT NULL,
@@ -156,7 +164,10 @@ CREATE TABLE episode_watch_state (
 
 CREATE TABLE calendar_sync (
     series_id INTEGER PRIMARY KEY REFERENCES series(id),
-    refreshed_at TEXT NOT NULL
+    refreshed_at TEXT NOT NULL,
+    attempted_at TEXT,
+    last_error TEXT,
+    coverage TEXT NOT NULL DEFAULT 'unknown'
 );
 
 CREATE TABLE calendar_episodes (
@@ -171,6 +182,27 @@ CREATE TABLE calendar_episodes (
     UNIQUE(series_id, season, episode)
 );
 
+CREATE TABLE episode_download_state (
+    series_id INTEGER NOT NULL REFERENCES series(id),
+    season INTEGER NOT NULL,
+    episode INTEGER NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','queued','downloading','downloaded','failed','unavailable','needs_review')),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    queued_at TEXT,
+    attempt_count INTEGER NOT NULL DEFAULT 0,
+    last_attempt_at TEXT,
+    next_attempt_at TEXT,
+    last_error_code TEXT,
+    last_error_message TEXT,
+    claim_token TEXT,
+    lease_expires_at TEXT,
+    completed_at TEXT,
+    file_rel_path TEXT,
+    verified_at TEXT,
+    PRIMARY KEY(series_id, season, episode)
+);
+
 -- Indexes for common queries
 CREATE INDEX idx_seasons_series_id ON seasons(series_id);
 CREATE INDEX idx_seasons_metadata_due_at ON seasons(metadata_due_at);
@@ -179,6 +211,8 @@ CREATE INDEX idx_series_imdb_id ON series(imdb_id);
 CREATE INDEX idx_movies_metadata_due_at ON movies(metadata_due_at);
 CREATE INDEX idx_movies_release_date ON movies(release_date);
 CREATE INDEX idx_calendar_release_at ON calendar_episodes(release_at);
+CREATE INDEX idx_episode_download_due ON episode_download_state(status, next_attempt_at, queued_at);
+CREATE INDEX idx_episode_download_lease ON episode_download_state(status, lease_expires_at);
 CREATE INDEX idx_attempts_owner ON attempts(owner_kind, owner_id, episode);
 CREATE INDEX idx_job_runs_job_started ON job_runs(job, started_at);
 """
@@ -347,6 +381,44 @@ def _run_migrations(conn: sqlite3.Connection, from_version: int, to_version: int
         )
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_movies_release_date ON movies(release_date)")
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_calendar_release_at ON calendar_episodes(release_at)")
+    if from_version < 8 <= to_version:
+        conn.execute("ALTER TABLE calendar_sync ADD COLUMN attempted_at TEXT")
+        conn.execute("ALTER TABLE calendar_sync ADD COLUMN last_error TEXT")
+        conn.execute("ALTER TABLE calendar_sync ADD COLUMN coverage TEXT NOT NULL DEFAULT 'unknown'")
+        cursor.execute(
+            """CREATE TABLE IF NOT EXISTS episode_download_state (
+                series_id INTEGER NOT NULL REFERENCES series(id),
+                season INTEGER NOT NULL,
+                episode INTEGER NOT NULL,
+                status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','queued','downloading','downloaded','failed','unavailable','needs_review')),
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                queued_at TEXT,
+                attempt_count INTEGER NOT NULL DEFAULT 0,
+                last_attempt_at TEXT,
+                next_attempt_at TEXT,
+                last_error_code TEXT,
+                last_error_message TEXT,
+                claim_token TEXT,
+                lease_expires_at TEXT,
+                completed_at TEXT,
+                file_rel_path TEXT,
+                verified_at TEXT,
+                PRIMARY KEY(series_id, season, episode)
+            )"""
+        )
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_episode_download_due ON episode_download_state(status, next_attempt_at, queued_at)")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_episode_download_lease ON episode_download_state(status, lease_expires_at)")
+    if from_version < 9 <= to_version:
+        cursor.execute(
+            """CREATE TABLE IF NOT EXISTS installed_addons (
+                instance_id TEXT PRIMARY KEY,
+                transport_url TEXT UNIQUE NOT NULL,
+                manifest_json TEXT NOT NULL,
+                source TEXT NOT NULL DEFAULT 'manual',
+                installed_at TEXT NOT NULL
+            )"""
+        )
     cursor.execute("UPDATE meta SET value = ? WHERE key = 'schema_version'", (str(to_version),))
     conn.commit()
 

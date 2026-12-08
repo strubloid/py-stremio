@@ -95,7 +95,7 @@ export type EpisodeHistory = {
   watched_episodes: number[]
 }
 
-export type Section = 'home' | 'series' | 'movies' | 'library' | 'calendar' | 'activity' | 'download' | 'news' | 'settings'
+export type Section = 'home' | 'series' | 'movies' | 'library' | 'calendar' | 'activity' | 'download' | 'news' | 'settings' | 'addons'
 export type LibraryLayout = 'stremio' | 'netflix' | 'apple-tv' | 'plex' | 'disney-plus' | 'prime-video'
 
 export type SpotlightItem = {
