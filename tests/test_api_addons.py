@@ -26,7 +26,9 @@ def test_removing_failed_addon_excludes_it_from_future_manager_searches(tmp_path
         monkeypatch.setattr("py_stremio.components.addons.factory.load_addon_urls", lambda: [addon_url])
         from py_stremio.components.addons.factory import create_addon_manager
 
-        assert create_addon_manager().addons == []
+        from py_stremio.components.addons.manager import _addon_url
+
+        assert all(_addon_url(addon) != addon_url.removesuffix("/manifest.json") for addon in create_addon_manager().addons)
 
     close_connection()
 

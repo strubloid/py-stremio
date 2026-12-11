@@ -33,9 +33,8 @@ from py_stremio.components.errors import report_error
 # (``opensubtitles-v3.strem.io``) is the most widely deployed and
 # returns ``lang`` as a 3-letter ISO 639-2 code (``eng``, ``spa``, …)
 # which lines up with what ffprobe reports in the ``language`` tag.
-_SUBTITLE_ADDON_URLS: tuple[str, ...] = (
-    "https://opensubtitles-v3.strem.io",
-    "https://opensubtitles.stremio.homes",
+_SUBTITLE_ADDON_URLS: tuple[tuple[str, str], ...] = (
+    ("opensubtitles-v3", "https://opensubtitles-v3.strem.io"),
 )
 
 _FFPROBE_TIMEOUT = 30.0
@@ -163,7 +162,7 @@ def fetch_subtitle_url(
     stremio_id: str,
     language_aliases: Iterable[str],
     *,
-    addon_urls: tuple[str, ...] = _SUBTITLE_ADDON_URLS,
+    addon_urls: tuple[str, ...] | None = None,
 ) -> tuple[str | None, str]:
     """Query subtitle addons for a download URL matching *language_aliases*.
 
@@ -175,6 +174,11 @@ def fetch_subtitle_url(
     aliases = {a.lower() for a in language_aliases if a}
     if not aliases:
         return None, ""
+
+    if addon_urls is None:
+        from py_stremio.components.addons.official_addons import is_official_addon_enabled
+
+        addon_urls = tuple(url for addon_id, url in _SUBTITLE_ADDON_URLS if is_official_addon_enabled(addon_id))
 
     for base in addon_urls:
         url = f"{base.rstrip('/')}/subtitles/{content_type}/{stremio_id}.json"

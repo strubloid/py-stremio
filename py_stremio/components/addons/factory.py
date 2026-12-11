@@ -78,7 +78,7 @@ from .types.builtin_addons import (
 )
 from .manager import AddonManager, _addon_url
 from .models import StreamInfo
-from .paths import custom_addons_path, stremio_addons_path
+from .paths import custom_addons_path, stremio_addons_path, stremio_imports_path
 
 
 def load_addons_from_file(filepath: str | Path | None = None) -> list[str]:
@@ -113,6 +113,15 @@ def load_addon_urls() -> list[str]:
             seen.add(identity)
             urls.append(url)
     return urls
+
+
+def load_stremio_import_urls() -> list[str]:
+    """Load user-exported Stremio URLs without decoding configured path data."""
+    try:
+        lines = stremio_imports_path().read_text(encoding="utf-8").splitlines()
+    except FileNotFoundError:
+        return []
+    return [line.strip() for line in lines if line.strip() and not line.lstrip().startswith("#")]
 
 
 def _register_builtin_addons(manager: AddonManager) -> None:
@@ -232,12 +241,18 @@ def _remove_disabled_addons(manager: AddonManager) -> None:
     """Keep explicitly removed addon URLs out of all future searches."""
     from py_stremio.components.stremio.stremio_url import normalize_manifest_url
     from py_stremio.storage.catalog import get_disabled_addon_urls
+    from py_stremio.components.addons.official_addons import list_official_addons
 
     try:
         disabled = {normalize_manifest_url(url) for url in get_disabled_addon_urls()}
         from py_stremio.components.addons.management import list_installed
 
         installed = {normalize_manifest_url(item["transport_url"]) for item in list_installed()}
+        disabled.update(
+            normalize_manifest_url(item["transport_url"])
+            for item in list_official_addons()
+            if not item["installed"] or not item["enabled"]
+        )
     except Exception:
         return
     if disabled:
@@ -290,6 +305,7 @@ def create_addon_manager() -> AddonManager:
     # 3. Apply the RD key to all addons
     _apply_api_key(manager, api_key)
     from py_stremio.components.addons.management import list_installed
+    from py_stremio.components.addons.official_addons import list_official_addons
 
     registered_urls = {_addon_url(addon) for addon in manager.addons}
     for descriptor in list_installed():
@@ -302,6 +318,27 @@ def create_addon_manager() -> AddonManager:
         if supports_streams and url not in registered_urls:
             manager.register(UrlAddon(url))
             registered_urls.add(url)
+    registered_identities = {_addon_identity(url) for url in registered_urls}
+    for descriptor in list_official_addons():
+        if descriptor["id"] == "local-files" or not descriptor["installed"] or not descriptor["enabled"]:
+            continue
+        resources = descriptor["manifest"].get("resources", [])
+        supports_streams = any(
+            resource == "stream" if isinstance(resource, str) else isinstance(resource, dict) and resource.get("name") == "stream"
+            for resource in resources
+        )
+        url = descriptor["transport_url"]
+        identity = _addon_identity(url)
+        if supports_streams and identity not in registered_identities:
+            manager.register(UrlAddon(url))
+            registered_identities.add(identity)
+    for url in load_stremio_import_urls():
+        addon = UrlAddon(url)
+        addon.api_key = None
+        identity = addon.get_url(None).rstrip("/").removesuffix("/manifest.json")
+        if identity not in registered_identities:
+            manager.register(addon)
+            registered_identities.add(identity)
     _remove_disabled_addons(manager)
     return manager
 

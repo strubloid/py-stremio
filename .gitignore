@@ -156,6 +156,7 @@ activemq-data/
 
 # Local/generated addon inventories
 /addons/addons.txt
+/addons/stremio-imports.txt
 /addons/experimental.txt
 env/
 venv/

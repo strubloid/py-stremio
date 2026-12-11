@@ -91,10 +91,11 @@ def test_api_requires_preview_confirmation_before_install_and_removes_installed_
         "id": "org.example.catalog", "version": "1.0.0", "name": "Example",
         "types": ["movie"], "resources": ["catalog"],
     })
-    monkeypatch.setattr(management, "preview_manifest", lambda _url: ("https://example.com/manifest.json", manifest))
+    configured_url = "https://example.com/config=unit-test-secret/manifest.json"
+    monkeypatch.setattr(management, "preview_manifest", lambda _url: (configured_url, manifest))
 
     with TestClient(api.app) as client:
-        preview = client.post("/api/addons/preview", json={"url": "https://example.com/manifest.json"}).json()
+        preview = client.post("/api/addons/preview", json={"url": configured_url}).json()
         assert not any(item["managed"] for item in client.get("/api/addons/installed").json()["addons"])
 
         installed = client.post("/api/addons/install", json={"preview_id": preview["preview_id"]})
@@ -105,6 +106,12 @@ def test_api_requires_preview_confirmation_before_install_and_removes_installed_
         removed = client.delete(f"/api/addons/installed/{instance_id}")
         assert removed.status_code == 200
         assert not any(item["managed"] for item in client.get("/api/addons/installed").json()["addons"])
+
+        stremio_preview = client.post("/api/addons/preview", json={"url": configured_url}).json()
+        stremio_install = client.post("/api/addons/install", json={"preview_id": stremio_preview["preview_id"], "collection": "stremio"})
+        assert stremio_install.json()["source"] == "stremio"
+        secret_url = client.get(f"/api/addons/installed/{stremio_install.json()['instance_id']}/private-url")
+        assert secret_url.json()["url"] == configured_url
     close_connection()
 
 
@@ -125,7 +132,7 @@ def test_api_lists_and_disables_existing_active_provider_registry(tmp_path, monk
 
     with TestClient(api.app) as client:
         response = client.get("/api/addons/installed")
-        active = response.json()["addons"][0]
+        active = next(item for item in response.json()["addons"] if item["category"] == "builtin")
         assert active["manifest"]["name"] == "active"
         assert active["managed"] is False
         assert active["manifest"]["resources"] == ["stream"]
@@ -157,4 +164,54 @@ def test_validate_active_addons_removes_failed_providers_from_registry(tmp_path,
     assert addon_validator.validate_active_addons() == (1, 1)
     assert "https://unavailable.example" in get_disabled_addon_urls()
     assert "https://healthy.example" not in get_disabled_addon_urls()
+    close_connection()
+
+
+def test_addon_collection_export_import_replaces_user_addons_and_restores_state(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+    from py_stremio.api import main as api
+    from py_stremio.components.addons.management import install, list_installed, uninstall, validate_manifest
+    from py_stremio.components.addons.official_addons import list_official_addons, set_official_addon_state
+    from py_stremio.storage.db import close_connection
+
+    monkeypatch.setenv("PY_STREMIO_DB", str(tmp_path / "addon-collection.sqlite"))
+    monkeypatch.setenv("PY_STREMIO_API_TOKEN", "")
+    monkeypatch.setattr("py_stremio.storage.compat._storage_backend", "sqlite")
+    monkeypatch.setattr(
+        "py_stremio.components.addons.management.socket.getaddrinfo",
+        lambda *_args, **_kwargs: [(None, None, None, None, ("8.8.8.8", 443))],
+    )
+    stremio_imports = tmp_path / "stremio-imports.txt"
+    monkeypatch.setattr("py_stremio.components.addons.factory.stremio_imports_path", lambda: stremio_imports)
+    monkeypatch.setattr("py_stremio.components.addons.paths.stremio_imports_path", lambda: stremio_imports)
+    local_inventory = tmp_path / "addons.txt"
+    monkeypatch.setattr("py_stremio.components.addons.paths.custom_addons_path", lambda: local_inventory)
+    close_connection()
+    manifest = validate_manifest({
+        "id": "org.example.catalog", "version": "1.0.0", "name": "Example",
+        "types": ["movie"], "resources": ["catalog"],
+    })
+
+    with TestClient(api.app) as client:
+        install("https://provider.example/manifest.json", manifest)
+        stremio_imports.write_text("https://exported.example/manifest.json\n")
+        local_inventory.write_text("# local\nhttps://local.example/manifest.json\n")
+        set_official_addon_state("cinemeta", enabled=False)
+        exported = client.get("/api/addons/export")
+        assert exported.status_code == 200
+        assert "attachment" in exported.headers["content-disposition"]
+        backup = exported.json()
+
+        uninstall(list_installed()[0]["instance_id"])
+        stremio_imports.write_text("https://stale.example/manifest.json\n")
+        local_inventory.write_text("https://stale-local.example/manifest.json\n")
+        set_official_addon_state("cinemeta", enabled=True)
+
+        restored = client.post("/api/addons/import", json=backup)
+        assert restored.status_code == 200
+        assert restored.json()["user_addons"] == 1
+        assert [item["transport_url"] for item in list_installed()] == ["https://provider.example/manifest.json"]
+        assert stremio_imports.read_text() == "https://exported.example/manifest.json\n"
+        assert local_inventory.read_text() == "# local\nhttps://local.example/manifest.json\n"
+        assert next(item for item in list_official_addons() if item["id"] == "cinemeta")["enabled"] is False
     close_connection()

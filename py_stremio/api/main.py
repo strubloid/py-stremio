@@ -16,8 +16,8 @@ from pathlib import Path
 from typing import Literal
 from uuid import uuid4
 
-from fastapi import BackgroundTasks, FastAPI, Header, HTTPException, Query, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi import BackgroundTasks, FastAPI, Header, HTTPException, Query, Response, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from pydantic import SecretStr
@@ -50,6 +50,21 @@ def _addon_identity_url(url: str) -> str:
     if path.endswith("/manifest.json"):
         path = path.removesuffix("/manifest.json").rstrip("/")
     return urlunsplit((parts.scheme, parts.netloc, path, parts.query, ""))
+
+
+def _display_addon_url(url: str) -> str:
+    from urllib.parse import urlsplit
+    from py_stremio.components.errors.error_reporter import redact_url
+
+
+    parts = urlsplit(url)
+    if parts.query or parts.username or parts.password:
+        return f"{parts.scheme}://{parts.netloc}/…"
+    path = parts.path or "/"
+    if path not in ("/", "/manifest.json"):
+        suffix = "/manifest.json" if path.endswith("/manifest.json") else ""
+        return f"{parts.scheme}://{parts.netloc}/…{suffix}"
+    return redact_url(url)
 
 
 class ControlRequest(BaseModel):
@@ -101,6 +116,33 @@ class AddonPreviewRequest(BaseModel):
 
 class AddonInstallRequest(BaseModel):
     preview_id: str
+    collection: Literal["local", "stremio"] = "local"
+
+
+class StremioAddonEnabledRequest(BaseModel):
+    enabled: bool
+
+
+class AddonCollectionEntry(BaseModel):
+    transport_url: str = Field(min_length=1, max_length=2048)
+    source: Literal["manual", "stremio"]
+    manifest: dict
+
+
+class OfficialAddonStateEntry(BaseModel):
+    id: str
+    enabled: bool
+    installed: bool
+
+
+class AddonCollectionDocument(BaseModel):
+    format: Literal["py-stremio-addon-collection"]
+    version: Literal[1]
+    stremio_imports: list[str] = Field(max_length=200)
+    user_addons: list[AddonCollectionEntry] = Field(max_length=200)
+    official_addons: list[OfficialAddonStateEntry] = Field(max_length=20)
+    disabled_sources: list[str] = Field(max_length=500)
+    local_inventory: str = Field(max_length=1_000_000)
 
 
 class SettingsUpdate(BaseModel):
@@ -1031,29 +1073,107 @@ def remove_failed_addon(addon_id: int, authorization: str | None = Header(defaul
 def installed_addons(authorization: str | None = Header(default=None)) -> dict:
     _authorize(authorization)
     from py_stremio.components.addons.management import list_installed
+    from py_stremio.components.addons.official_addons import list_official_addons
     from py_stremio.components.errors.error_reporter import redact_url
-    from py_stremio.components.addons.factory import create_addon_manager
+    from py_stremio.components.errors.error_reporter import redact_url
+    from py_stremio.components.addons.factory import (
+        create_addon_manager,
+        load_addons_from_file,
+        load_stremio_import_urls,
+    )
     from py_stremio.components.addons.manager import _addon_url
+    from py_stremio.components.addons.base import UrlAddon
+    from py_stremio.components.addons.paths import custom_addons_path, stremio_addons_path
+    from py_stremio.components.stremio.stremio_url import normalize_manifest_url
+    from py_stremio.storage.catalog import get_disabled_addon_urls
 
     descriptors = list_installed()
     by_transport = {_addon_identity_url(item["transport_url"]): item for item in descriptors}
+    official_addons = list_official_addons()
+    official_identities = {_addon_identity_url(item["transport_url"]) for item in official_addons}
+    imported_providers = []
+    imported_urls = load_stremio_import_urls()
+    for source_url in imported_urls:
+        provider = UrlAddon(source_url)
+        provider_url = _addon_url(provider)
+        identity = _addon_identity_url(provider_url)
+        if identity in official_identities or identity in by_transport:
+            continue
+        imported_providers.append((source_url, provider, provider_url, identity))
+    imported_identities = {identity for _source_url, _provider, _provider_url, identity in imported_providers}
+    disabled_urls = {normalize_manifest_url(url) for url in get_disabled_addon_urls()}
+    stremio_inventory_identities = {
+        _addon_identity_url(url)
+        for url in [*load_addons_from_file(stremio_addons_path()), *imported_urls]
+    }
+    local_inventory_identities = {
+        _addon_identity_url(url) for url in load_addons_from_file(custom_addons_path())
+    }
     items = [{
-        "instance_id": item["instance_id"],
+        "instance_id": f"stremio:{item['id']}",
         "url": redact_url(item["transport_url"]),
-        "source": item["source"],
-        "managed": True,
+        "source": "stremio",
+        "category": item["category"],
+        "managed": False,
+        "protected": item["protected"],
+        "removable": item["removable"],
+        "enabled": item["enabled"],
+        "installed": item["installed"],
+        "runtime_note": item.get("runtime_note"),
         "manifest": item["manifest"],
-    } for item in descriptors]
+    } for item in official_addons]
+    items.extend([{
+        "instance_id": item["instance_id"],
+        "url": _display_addon_url(item["transport_url"]),
+        "source": "stremio-user" if item["source"] == "stremio" else "manual",
+        "category": "stremio" if item["source"] == "stremio" else "local",
+        "managed": True,
+        "protected": False,
+        "removable": True,
+        "enabled": True,
+        "installed": True,
+        "manifest": item["manifest"],
+    } for item in descriptors])
+    for source_url, provider, provider_url, identity in imported_providers:
+        items.append({
+            "instance_id": f"stremio-import:{_active_addon_id(provider_url)}",
+            "url": redact_url(source_url),
+            "source": "stremio-import",
+            "category": "stremio",
+            "managed": False,
+            "protected": True,
+            "removable": False,
+            "enabled": normalize_manifest_url(provider_url) not in disabled_urls and provider.enabled,
+            "installed": True,
+            "runtime_note": "Imported from your credential-free Stremio export.",
+            "manifest": {
+                "id": f"stremio.import.{_active_addon_id(provider_url)}",
+                "name": provider.name,
+                "types": ["movie", "series"],
+                "resources": ["stream"],
+                "description": "Registered from the local Stremio export inventory.",
+                "behaviorHints": {"configurable": False, "configurationRequired": False},
+            },
+        })
     for provider in create_addon_manager().addons:
         url = _addon_url(provider)
-        if _addon_identity_url(url) in by_transport:
+        identity = _addon_identity_url(url)
+        if identity in by_transport or identity in official_identities or identity in imported_identities:
             continue
         provider_type = type(provider)
+        category = "stremio" if identity in stremio_inventory_identities else (
+            "local" if identity in local_inventory_identities else "builtin"
+        )
         items.append({
             "instance_id": _active_addon_id(url),
-            "url": redact_url(url),
+            "url": _display_addon_url(url),
             "source": "custom" if provider_type.__name__ == "UrlAddon" else "application",
+            "category": category,
             "managed": False,
+            "protected": False,
+            "removable": True,
+            "enabled": True,
+            "installed": True,
             "manifest": {
                 "id": f"{provider_type.__module__}.{provider_type.__name__}",
                 "name": getattr(provider, "name", provider_type.__name__),
@@ -1064,6 +1184,176 @@ def installed_addons(authorization: str | None = Header(default=None)) -> dict:
             },
         })
     return {"addons": items}
+
+
+@app.get("/api/addons/export")
+def export_addon_collection(authorization: str | None = Header(default=None)) -> JSONResponse:
+    _authorize(authorization)
+    from py_stremio.components.addons.management import export_collection
+
+    return JSONResponse(
+        content=export_collection(),
+        headers={
+            "Cache-Control": "no-store",
+            "Content-Disposition": 'attachment; filename="py-stremio-addons.json"',
+        },
+    )
+
+
+@app.post("/api/addons/import")
+def import_addon_collection(
+    request: AddonCollectionDocument,
+    authorization: str | None = Header(default=None),
+) -> dict:
+    _authorize(authorization)
+    import json
+    from py_stremio.components.addons.management import replace_collection
+
+    document = request.model_dump()
+    if len(json.dumps(document, separators=(",", ":"), ensure_ascii=False).encode("utf-8")) > 5 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="The addon collection exceeds the 5 MiB size limit.")
+    try:
+        result = replace_collection(document)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
+    except Exception:
+        raise HTTPException(status_code=422, detail="The addon collection could not be applied safely.") from None
+    return {"status": "replaced", **result}
+
+
+@app.get("/api/addons/export")
+def export_addon_collection(authorization: str | None = Header(default=None)) -> JSONResponse:
+    _authorize(authorization)
+    from py_stremio.components.addons.management import export_collection
+
+    return JSONResponse(
+        content=export_collection(),
+        headers={
+            "Cache-Control": "no-store",
+            "Content-Disposition": 'attachment; filename="py-stremio-addons.json"',
+        },
+    )
+
+
+@app.post("/api/addons/import")
+def import_addon_collection(
+    request: AddonCollectionDocument,
+    authorization: str | None = Header(default=None),
+) -> dict:
+    _authorize(authorization)
+    import json
+    from py_stremio.components.addons.management import replace_collection
+
+    document = request.model_dump()
+    if len(json.dumps(document, separators=(",", ":"), ensure_ascii=False).encode("utf-8")) > 5 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="The addon collection exceeds the 5 MiB size limit.")
+    try:
+        result = replace_collection(document)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
+    except Exception:
+        raise HTTPException(status_code=422, detail="The addon collection could not be applied safely.") from None
+    return {"status": "replaced", **result}
+
+
+@app.put("/api/addons/stremio/{addon_id}")
+def set_stremio_addon_enabled(
+    addon_id: str,
+    request: StremioAddonEnabledRequest,
+    authorization: str | None = Header(default=None),
+) -> dict:
+    _authorize(authorization)
+    from py_stremio.components.addons.official_addons import set_official_addon_state
+
+    try:
+        state = set_official_addon_state(addon_id, enabled=request.enabled)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from None
+    return {"instance_id": f"stremio:{addon_id}", **state}
+
+
+@app.delete("/api/addons/stremio/{addon_id}")
+def uninstall_stremio_addon(addon_id: str, authorization: str | None = Header(default=None)) -> dict:
+    _authorize(authorization)
+    from py_stremio.components.addons.official_addons import set_official_addon_state
+
+    try:
+        state = set_official_addon_state(addon_id, enabled=False, installed=False)
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from None
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from None
+    return {"instance_id": f"stremio:{addon_id}", **state}
+
+
+@app.post("/api/addons/stremio/{addon_id}")
+def install_stremio_addon(addon_id: str, authorization: str | None = Header(default=None)) -> dict:
+    _authorize(authorization)
+    from py_stremio.components.addons.official_addons import set_official_addon_state
+
+    try:
+        state = set_official_addon_state(addon_id, enabled=True, installed=True)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from None
+    return {"instance_id": f"stremio:{addon_id}", **state}
+
+
+@app.put("/api/addons/stremio/import/{provider_id}")
+def set_imported_stremio_addon_enabled(
+    provider_id: str,
+    request: StremioAddonEnabledRequest,
+    authorization: str | None = Header(default=None),
+) -> dict:
+    _authorize(authorization)
+    from py_stremio.components.addons.base import UrlAddon
+    from py_stremio.components.addons.factory import load_stremio_import_urls
+    from py_stremio.components.addons.manager import _addon_url
+    from py_stremio.storage.catalog import disable_addon, upsert_addon
+
+    for source_url in load_stremio_import_urls():
+        url = _addon_url(UrlAddon(source_url))
+        if not hmac.compare_digest(_active_addon_id(url), provider_id):
+            continue
+        if request.enabled:
+            upsert_addon(url, status="unknown")
+        elif not disable_addon(url):
+            upsert_addon(url, status="disabled", error="disabled in Stremio imports")
+        return {"instance_id": f"stremio-import:{provider_id}", "enabled": request.enabled}
+    raise HTTPException(status_code=404, detail="Imported Stremio add-on not found.")
+
+
+@app.get("/api/addons/active/{provider_id}/private-url")
+def reveal_active_addon_url(
+    provider_id: str,
+    response: Response,
+    authorization: str | None = Header(default=None),
+) -> dict:
+    _authorize(authorization)
+    from py_stremio.components.addons.factory import create_addon_manager
+    from py_stremio.components.addons.manager import _addon_url
+
+    for provider in create_addon_manager().addons:
+        url = _addon_url(provider)
+        if hmac.compare_digest(_active_addon_id(url), provider_id):
+            response.headers["Cache-Control"] = "no-store"
+            return {"url": url}
+    raise HTTPException(status_code=404, detail="Active add-on not found.")
+
+
+@app.get("/api/addons/installed/{instance_id}/private-url")
+def reveal_installed_addon_url(
+    instance_id: str,
+    response: Response,
+    authorization: str | None = Header(default=None),
+) -> dict:
+    _authorize(authorization)
+    from py_stremio.components.addons.management import list_installed
+
+    addon = next((item for item in list_installed() if item["instance_id"] == instance_id), None)
+    if addon is None:
+        raise HTTPException(status_code=404, detail="Installed add-on not found.")
+    response.headers["Cache-Control"] = "no-store"
+    return {"url": addon["transport_url"]}
 
 
 @app.post("/api/addons/preview")
@@ -1082,10 +1372,9 @@ def preview_addon(request: AddonPreviewRequest, authorization: str | None = Head
     for key, value in tuple(_addon_previews.items()):
         if value[0] < time.monotonic():
             _addon_previews.pop(key, None)
-    from py_stremio.components.errors.error_reporter import redact_url
     from py_stremio.components.addons.management import list_installed
     already_installed = any(item["transport_url"] == url for item in list_installed())
-    return {"preview_id": preview_id, "url": redact_url(url), "manifest": manifest, "already_installed": already_installed}
+    return {"preview_id": preview_id, "url": _display_addon_url(url), "manifest": manifest, "already_installed": already_installed}
 
 
 @app.post("/api/addons/install")
@@ -1098,9 +1387,15 @@ def install_addon(request: AddonInstallRequest, authorization: str | None = Head
     if manifest["behaviorHints"]["configurationRequired"]:
         raise HTTPException(status_code=409, detail="This add-on requires configuration, which is not supported by this dashboard yet.")
     from py_stremio.components.addons.management import install
-    from py_stremio.components.errors.error_reporter import redact_url
-    descriptor = install(url, manifest)
-    return {"instance_id": descriptor["instance_id"], "already_installed": descriptor["already_installed"], "manifest": descriptor["manifest"], "url": redact_url(url)}
+    source = "stremio" if request.collection == "stremio" else "manual"
+    descriptor = install(url, manifest, source=source)
+    return {
+        "instance_id": descriptor["instance_id"],
+        "already_installed": descriptor["already_installed"],
+        "manifest": descriptor["manifest"],
+        "source": descriptor["source"],
+        "url": _display_addon_url(url),
+    }
 
 
 @app.delete("/api/addons/installed/{instance_id}")

@@ -1196,6 +1196,7 @@
 .addons-filters, .addons-toolbar-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
 .addons-filters [data-slot="select-trigger"] { min-width: 148px; height: 42px; border-color: #373642; background: #17161f; }
 .addons-toolbar-actions { margin-left: auto; }
+.addons-import-file { display: none; }
 .addons-add-button { min-height: 42px; padding-inline: 19px; color: #061a10; background: #20b568; border: 1px solid #20b568; border-radius: 999px; font-weight: 650; }
 .addons-add-button:hover { color: #061a10; background: #35c47b; }
 .addons-validate-button { min-height: 42px; padding-inline: 15px; color: #e4e1ed; background: #1a1923; border-color: #4a4658; border-radius: 999px; }
@@ -1206,6 +1207,12 @@
 .addons-list { display: grid; gap: 18px; }
 .addon-card { display: flex; min-height: 145px; align-items: center; justify-content: space-between; gap: 24px; padding: 22px 24px; background: #17171d; border: 1px solid #33323d; border-radius: 12px; transition: border-color 160ms ease-out, background-color 160ms ease-out; }
 .addon-card:hover { background: #1c1b24; border-color: #4e4a5d; }
+.addon-card--stremio { background: #201b2c; border-color: #514364; }
+.addon-card--stremio:hover { background: #282138; border-color: #756092; }
+.addon-card--builtin { background: #19212c; border-color: #3b5168; }
+.addon-card--builtin:hover { background: #202b39; border-color: #587b9d; }
+.addon-card--local { background: #192620; border-color: #385b48; }
+.addon-card--local:hover { background: #203229; border-color: #4e8065; }
 .addon-identity { display: flex; min-width: 0; flex: 1; align-items: center; gap: 22px; padding: 0; color: inherit; background: transparent; border: 0; text-align: left; }
 .addon-logo { display: grid; width: 92px; height: 92px; flex: 0 0 auto; place-items: center; object-fit: contain; border-radius: 8px; }
 .addon-logo-wrap { position: relative; display: block; width: 92px; height: 92px; flex: 0 0 auto; }
@@ -1219,6 +1226,14 @@
 .addon-name-line strong { font-size: 1.25rem; font-weight: 600; overflow-wrap: anywhere; }
 .addon-name-line small, .addon-types, .addon-capabilities { color: #aaa6b7; font-size: .78rem; }
 .addon-description { color: #e0dee7; font-size: .88rem; line-height: 1.45; overflow-wrap: anywhere; }
+.addon-category-line { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.addon-category-badge[data-slot="badge"] { min-height: 24px; padding: 3px 9px; border: 1px solid; border-radius: 999px; font-size: .7rem; font-weight: 650; line-height: 1.2; }
+.addon-category-badge--stremio[data-slot="badge"] { color: #e1d6ff; background: #332951; border-color: #67528f; }
+.addon-category-badge--builtin[data-slot="badge"] { color: #c7e4ff; background: #1d3044; border-color: #416b91; }
+.addon-category-badge--local[data-slot="badge"] { color: #bdf1d5; background: #193b2e; border-color: #39805f; }
+.addon-state-label { color: #c5c1ce; font-size: .72rem; }
+.addon-source-label, .addon-runtime-note { color: #aaa6b7; font-size: .76rem; line-height: 1.45; }
+.addon-runtime-note { margin: -8px 0 0; }
 .addon-card-actions { display: flex; flex: 0 0 auto; align-items: center; gap: 8px; }
 .addon-card-actions button { min-height: 44px; }
 .addon-empty { color: #aaa6b7; }

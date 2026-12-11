@@ -11,7 +11,7 @@ from typing import Any
 from py_stremio.components.configs.app_settings import settings
 
 
-SCHEMA_VERSION = 9
+SCHEMA_VERSION = 10
 
 SCHEMA_SQL = """
 -- catalog metadata / schema version
@@ -128,6 +128,12 @@ CREATE TABLE installed_addons (
     manifest_json TEXT NOT NULL,
     source TEXT NOT NULL DEFAULT 'manual',
     installed_at TEXT NOT NULL
+);
+
+CREATE TABLE stremio_addon_state (
+    addon_id   TEXT PRIMARY KEY,
+    enabled    INTEGER NOT NULL DEFAULT 1,
+    installed  INTEGER NOT NULL DEFAULT 1
 );
 
 CREATE TABLE job_runs (
@@ -417,6 +423,14 @@ def _run_migrations(conn: sqlite3.Connection, from_version: int, to_version: int
                 manifest_json TEXT NOT NULL,
                 source TEXT NOT NULL DEFAULT 'manual',
                 installed_at TEXT NOT NULL
+            )"""
+        )
+    if from_version < 10 <= to_version:
+        cursor.execute(
+            """CREATE TABLE IF NOT EXISTS stremio_addon_state (
+                addon_id TEXT PRIMARY KEY,
+                enabled INTEGER NOT NULL DEFAULT 1,
+                installed INTEGER NOT NULL DEFAULT 1
             )"""
         )
     cursor.execute("UPDATE meta SET value = ? WHERE key = 'schema_version'", (str(to_version),))

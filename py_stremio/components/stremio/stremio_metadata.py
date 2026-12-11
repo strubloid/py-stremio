@@ -32,6 +32,11 @@ def _get_with_retry(url: str, *, timeout: float = DEFAULT_METADATA_TIMEOUT, max_
     monkeypatch ``httpx.get`` directly; this wrapper keeps that contract
     because it calls through to the module-level ``httpx.get``.
     """
+    if urllib.parse.urlsplit(url).hostname == "v3-cinemeta.strem.io":
+        from py_stremio.components.addons.official_addons import is_official_addon_enabled
+
+        if not is_official_addon_enabled("cinemeta"):
+            return httpx.Response(503, request=httpx.Request("GET", url))
     last_exc: Exception | None = None
     for attempt in range(max_attempts):
         try:
