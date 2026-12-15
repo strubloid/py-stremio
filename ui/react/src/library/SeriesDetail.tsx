@@ -136,6 +136,8 @@ export function SeriesDetail({
   const visibleEpisodes = episodeNumbers.filter((episode) =>
     `episode ${episode} e${String(episode).padStart(2, '0')}`.includes(episodeSearch.toLowerCase()),
   )
+  const releasedEpisodes = visibleEpisodes.filter((episode) => !isUpcomingEpisode(episode))
+  const upcomingEpisodes = visibleEpisodes.filter(isUpcomingEpisode)
   const progress = detailTotal ? Math.round(series.downloaded / detailTotal * 100) : 0
   const releasedMissing = orderedSeasons.reduce((count, season) => count + season.missing, 0)
   const upcomingCount = upcomingEpisodeKeys.size
@@ -177,6 +179,24 @@ export function SeriesDetail({
   const sourceCount = sourceProviders.reduce((count, source) => count + source.streams.length, 0)
   const pendingSourceCount = sources.filter((source) => source.status === 'pending').length
   const failedSourceCount = sources.filter((source) => source.status === 'error').length
+  const renderEpisodeRow = (episode: number, season: LibraryEntry) => {
+    const file = history?.files.find((item) => item.episode === episode && !item.is_part)
+    const failed = !file && history?.attempts.some((attempt) => attempt.episode === episode && attempt.success === 0)
+    const watched = history?.watched_episodes.includes(episode) ?? season.watched_episodes?.includes(episode) ?? false
+    const detail = episodeDetails.find((item) => item.episode === episode)
+    const fallbackThumbnail = season.poster_url || series.poster_url
+    const thumbnail = detail?.thumbnail_url || fallbackThumbnail
+    return <Button className={`episode-browser-row${selectedEpisode === episode ? ' episode-browser-row--active' : ''}`} variant="ghost" key={episode} onClick={() => showEpisodeSources(episode)}>
+      <span className={`episode-state${file ? ' episode-state--downloaded' : failed ? ' episode-state--failed' : ''}`} />
+      <span className="episode-row-art">{thumbnail && <img src={thumbnail} alt="" onError={(event) => {
+        if (fallbackThumbnail && thumbnail !== fallbackThumbnail) event.currentTarget.src = fallbackThumbnail
+        else event.currentTarget.hidden = true
+      }} />}<strong>{String(episode).padStart(2, '0')}</strong></span>
+      <span className="episode-row-name"><span>{detail?.title || `Episode ${episode}`}<small>{detail?.release_at ? new Date(detail.release_at).toLocaleDateString() : ''}</small></span></span>
+      {isUpcomingEpisode(episode) ? <Badge className="episode-upcoming-badge" variant="outline">UPCOMING</Badge> : watched && <Check size={14} className="episode-watched-mark" />}
+      {busyEpisode === episode && <span className="episode-queued">Queued</span>}
+    </Button>
+  }
 
   return (
     <div className="series-screen series-detail-page">
@@ -267,25 +287,11 @@ export function SeriesDetail({
               <label className="episode-search"><Input aria-label="Search episodes" placeholder="Search episodes" value={episodeSearch} onChange={(event) => setEpisodeSearch(event.target.value)} /></label>
               <div className="browser-season-actions"><span>{selectedSeason.downloaded}/{Math.max(selectedSeasonCatalogTotal, episodeNumbers.length)} downloaded{selectedSeasonUpcomingCount ? ` · ${selectedSeasonUpcomingCount} upcoming` : ''}</span><div><Button variant="ghost" size="sm" onClick={() => onSetWatched(selectedSeason.episode_numbers ?? [], true)}>All watched</Button><Button variant="ghost" size="sm" onClick={() => onSetWatched(selectedSeason.episode_numbers ?? [], false)}>All unwatched</Button></div></div>
               <div className="episode-browser-list">
-                {loading ? <div className="episode-list-loading"><span /><span /><span /></div> : visibleEpisodes.map((episode) => {
-                  const file = history?.files.find((item) => item.episode === episode && !item.is_part)
-                  const failed = !file && history?.attempts.some((attempt) => attempt.episode === episode && attempt.success === 0)
-                  const watched = history?.watched_episodes.includes(episode) ?? selectedSeason.watched_episodes?.includes(episode) ?? false
-                  const detail = episodeDetails.find((item) => item.episode === episode)
-                  const fallbackThumbnail = selectedSeason.poster_url || series.poster_url
-                  const thumbnail = detail?.thumbnail_url || fallbackThumbnail
-                  return <Button className={`episode-browser-row${selectedEpisode === episode ? ' episode-browser-row--active' : ''}`} variant="ghost" key={episode} onClick={() => showEpisodeSources(episode)}>
-                    <span className={`episode-state${file ? ' episode-state--downloaded' : failed ? ' episode-state--failed' : ''}`} />
-                    <span className="episode-row-art">{thumbnail && <img src={thumbnail} alt="" onError={(event) => {
-                      if (fallbackThumbnail && thumbnail !== fallbackThumbnail) event.currentTarget.src = fallbackThumbnail
-                      else event.currentTarget.hidden = true
-                    }} />}<strong>{String(episode).padStart(2, '0')}</strong></span>
-                    <span className="episode-row-name"><span>{detail?.title || `Episode ${episode}`}<small>{detail?.release_at ? new Date(detail.release_at).toLocaleDateString() : ''}</small></span></span>
-                    {isUpcomingEpisode(episode) ? <Badge className="episode-upcoming-badge" variant="outline">UPCOMING</Badge> : watched && <Check size={14} className="episode-watched-mark" />}
-                    {busyEpisode === episode && <span className="episode-queued">Queued</span>}
-                  </Button>
-                })}
-                {!loading && visibleEpisodes.length === 0 && <p className="browser-empty">No episodes match your search.</p>}
+                {loading ? <div className="episode-list-loading"><span /><span /><span /></div> : <>
+                  {releasedEpisodes.length > 0 && <section className="episode-browser-group"><h3>Released</h3>{releasedEpisodes.map((episode) => renderEpisodeRow(episode, selectedSeason))}</section>}
+                  {upcomingEpisodes.length > 0 && <section className="episode-browser-group"><h3>Upcoming</h3>{upcomingEpisodes.map((episode) => renderEpisodeRow(episode, selectedSeason))}</section>}
+                  {visibleEpisodes.length === 0 && <p className="browser-empty">No episodes match your search.</p>}
+                </>}
               </div>
             </>}
             {!selectedSeason && orderedSeasons.length > 0 && <p className="browser-empty">Choose a season to see its episodes.</p>}

@@ -65,6 +65,69 @@ def test_process_season_folder_downloads_all_missing_episodes_by_default(tmp_pat
     assert result["downloaded"] == 3
 
 
+def test_process_season_folder_skips_upcoming_and_unscheduled_episodes(tmp_path, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+
+    from py_stremio.components.configs.app_settings import settings
+    from py_stremio.components.download.processing import _missing_episodes
+    from py_stremio.storage.catalog import get_or_create_season, get_or_create_series
+    from py_stremio.storage.db import close_connection, init_db, transaction
+
+    monkeypatch.setenv("PY_STREMIO_DB", str(tmp_path / "upcoming-processing.sqlite"))
+    monkeypatch.setattr(settings, "ROOT_FOLDER", tmp_path)
+    monkeypatch.setattr(settings, "CALENDAR_RELEASE_GRACE_HOURS", 0)
+    monkeypatch.setattr(settings, "FAILED_ITEM_AUTO_RESET_DAYS", 0)
+    monkeypatch.setattr(settings, "MAX_DOWNLOAD_ATTEMPTS", 5)
+    monkeypatch.setattr(settings, "LIMIT_EPISODES", 0)
+    close_connection()
+    init_db()
+
+    folder = tmp_path / "series" / "One Punch Man" / "s03"
+    folder.mkdir(parents=True)
+    series_id = get_or_create_series("One Punch Man", "series/One Punch Man", "tt4508902")
+    get_or_create_season(series_id, 3, "series/One Punch Man/s03", {
+        "episode_count": 15,
+        "available_episodes": list(range(1, 16)),
+    })
+    now = datetime.now(timezone.utc)
+    with transaction() as conn:
+        conn.execute(
+            """INSERT INTO calendar_episodes(series_id, season, episode, title, release_at)
+               VALUES (?, 3, 13, 'Episode 13', ?)""",
+            (series_id, (now + timedelta(days=30)).isoformat()),
+        )
+        conn.execute(
+            """INSERT INTO calendar_episodes(series_id, season, episode, title, release_at)
+               VALUES (?, 3, 14, 'Episode 14', ?)""",
+            (series_id, (now + timedelta(days=37)).isoformat()),
+        )
+    config = DownloadConfig(
+        type="series",
+        title="One Punch Man",
+        imdb_id="tt4508902",
+        season=3,
+        episode_count=15,
+        available_episodes=list(range(1, 16)),
+    )
+    save_config(folder / "download-config.json", config)
+    state = DownloadState(folder)
+    (folder / "One Punch Man_s03e15.mkv.part").write_bytes(b"partial episode")
+    download_attempts = []
+    monkeypatch.setattr(
+        "py_stremio.components.download.processing.search_and_download",
+        lambda **kwargs: download_attempts.append(kwargs["episode"]),
+    )
+
+    missing = _missing_episodes(folder, config, state, season=3, existing_episodes=set(range(1, 13)))
+    forced = process_season_folder(folder, force_episode=15)
+
+    assert missing == []
+    assert forced["skipped"] is True
+    assert download_attempts == []
+    assert (folder / "One Punch Man_s03e15.mkv.part").exists()
+    close_connection()
+
+
 def test_process_season_folder_passes_config_languages_to_search(tmp_path, monkeypatch):
     config = DownloadConfig(
         type="series",

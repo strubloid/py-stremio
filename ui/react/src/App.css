@@ -218,6 +218,8 @@
 .browser-season-actions > div { display: flex; gap: 1px; }
 .browser-season-actions button { height: 26px; padding-inline: 7px; color: #c3c3c8; font-size: .58rem; }
 .episode-browser-list { min-height: 0; flex: 1; overflow-y: auto; overscroll-behavior-y: contain; scrollbar-color: #3d3e44 transparent; scrollbar-width: thin; }
+.episode-browser-group { display: grid; gap: 5px; margin-bottom: 13px; }
+.episode-browser-group h3 { margin: 8px 9px 2px; color: #a5a6af; font-size: .68rem; font-weight: 600; }
 .series-detail-page .series-screen-layout { height: calc(100svh - 68px); min-height: 0; }
 .series-detail-page .series-episode-browser { min-height: 0; max-height: none; }
 .season-picker { display: grid; grid-template-columns: 32px minmax(0, 1fr) 32px; align-items: center; gap: 8px; margin-bottom: 7px; }
@@ -641,7 +643,9 @@
 .download-selected-heading > .download-queue-status { width: 30px; height: 30px; flex: 0 0 auto; border: 1px solid #34353d; border-radius: 8px; background: #1a1b21; }
 .download-selected-heading > div { min-width: 0; }
 .download-selected-heading .download-eyebrow { margin: 0 0 7px; color: #b39dff; font-size: .58rem; font-weight: 700; letter-spacing: .1em; }
+.download-selected-title { display: flex; min-width: 0; align-items: center; flex-wrap: wrap; gap: 9px; }
 .download-selected-heading h3 { margin: 0; overflow-wrap: anywhere; color: #f3f3f5; font-size: clamp(1.15rem, 2.4vw, 1.65rem); font-weight: 620; letter-spacing: -.025em; text-wrap: balance; }
+.download-selected-title [data-slot="badge"], .download-item-title [data-slot="badge"] { flex: 0 0 auto; color: #c7b8ff; border-color: #4b4268; background: #211d2c; font-size: .61rem; font-variant-numeric: tabular-nums; }
 .download-selected-heading p:last-child { margin: 6px 0 0; color: #a1a2aa; font-size: .72rem; }
 .download-selected-stats { display: flex; flex-wrap: wrap; gap: 24px; padding: 16px 0; border-block: 1px solid #292a31; }
 .download-selected-stats > div { display: grid; gap: 4px; }
@@ -698,6 +702,8 @@
 .download-item-card { display: grid; grid-template-columns: minmax(0, 1fr) minmax(120px, .45fr) auto auto; align-items: center; gap: 14px; padding: 12px 13px; border: 1px solid #292a31; border-radius: 7px; background: #17181d; }
 .download-item-copy { display: flex; min-width: 0; align-items: center; gap: 11px; }
 .download-item-copy > div { display: grid; min-width: 0; gap: 5px; }
+.download-item-title { display: flex; min-width: 0; align-items: center; flex-wrap: wrap; gap: 7px; }
+.download-item-title strong { min-width: 0; }
 .download-item-copy strong { overflow: hidden; color: #f0f0f2; font-size: .76rem; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
 .download-item-copy small { color: #9b9ca4; font-size: .64rem; }
 .download-item-progress { display: flex; min-width: 0; align-items: center; gap: 9px; color: #bcbec6; font-size: .64rem; font-variant-numeric: tabular-nums; }
@@ -717,12 +723,9 @@
 .download-job-header [data-slot="drawer-title"], .download-job-header [data-slot="drawer-description"] { grid-column: 2; text-align: left; }
 .download-job-indicator { width: 8px; height: 8px; grid-row: 1 / span 2; border-radius: 50%; background: #7b7d87; }
 .download-job-indicator.is-running { background: #6bdfa5; box-shadow: 0 0 10px rgb(107 223 165 / 55%); animation: download-job-pulse 1.2s ease-in-out infinite; }
-.download-job-panels { flex: 1; min-height: 0; padding: 0 12px 12px; }
 .download-job-transfer-panel, .download-job-activity-panel { min-height: 0; overflow: hidden; }
 .download-job-activity { height: 100%; overflow-y: auto; padding: 10px 12px; border: 1px solid #292a31; border-radius: 8px; background: #17181d; color: #d4d6dc; }
 .download-job-transfer-panel { overflow-y: auto; padding: 0 5px 8px; }
-.download-job-panels [data-slot="resizable-handle"] { z-index: 1; height: 9px; margin: 3px 0; border-radius: 999px; background: #33343c; }
-.download-job-panels [data-slot="resizable-handle"] > div { width: 40px; height: 3px; background: #858691; }
 .download-job-current { display: flex; align-items: center; gap: 12px; margin-bottom: 13px; padding: 14px; border: 1px solid #363341; border-radius: 8px; background: linear-gradient(110deg, #201d2b, #18191f); }
 .download-job-current > span { display: grid; width: 34px; height: 34px; flex: 0 0 auto; place-items: center; border-radius: 50%; background: #332c48; color: #bca9ff; }
 .download-job-current > span.is-working { color: #d0c2ff; }

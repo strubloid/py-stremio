@@ -1,6 +1,6 @@
 """ScanService — folder scanning and auto-create missing seasons."""
 import time
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
 
 from py_stremio.components.configs.app_settings import settings
@@ -98,6 +98,22 @@ class ScanService:
             if season is not None
         }
 
+    def _latest_season_metadata_is_fresh(self, season_path) -> bool:
+        from py_stremio.components.configs.config_file import load_config
+
+        config, _ = load_config(season_path)
+        checked_text = config.metadata_last_checked
+        cache_hours = max(0.0, float(getattr(settings, "CONFIGS_CACHE_HOURS", 1)))
+        if not checked_text or cache_hours == 0:
+            return False
+        try:
+            checked_at = datetime.fromisoformat(str(checked_text).replace("Z", "+00:00"))
+        except ValueError:
+            return False
+        if checked_at.tzinfo is None:
+            checked_at = checked_at.replace(tzinfo=timezone.utc)
+        return datetime.now(timezone.utc) - checked_at < timedelta(hours=cache_hours)
+
     def _create_current_year_season_folders(
         self,
         scanner: Scanner,
@@ -128,14 +144,19 @@ class ScanService:
         for series_path in scanner.series_root.iterdir():
             if not series_path.is_dir():
                 continue
-            if progress_callback:
-                progress_callback(f"Checking new seasons: {series_path.name}")
             existing = self._existing_series_seasons(series_path)
             latest_existing = max(existing) if existing else 0
+            latest_path = next(
+                (
+                    path for path in series_path.iterdir()
+                    if path.is_dir() and parse_season_from_folder(path.name) == latest_existing
+                ),
+                None,
+            )
+            if latest_path is not None and self._latest_season_metadata_is_fresh(latest_path):
+                continue
             series_rel_path = str(series_path.relative_to(scanner.root))
             season_infos = get_current_year_series_seasons(series_path.name, year)
-            if progress_callback:
-                progress_callback(f"Checked new seasons: {series_path.name}")
             for season_info in season_infos:
                 season = int(season_info.get("season") or 0)
                 if season <= latest_existing or season in existing:

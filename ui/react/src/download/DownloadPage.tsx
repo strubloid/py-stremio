@@ -131,6 +131,18 @@ export function DownloadPage({ entries, events, jobOutput, running, busy, downlo
     }
     return 'Finding a source'
   }
+  const targetEpisode = (item: LibraryEntry, latest?: DownloadEvent) => {
+    if (item.kind !== 'season') return null
+    const latestEvent = latest ?? events.filter((event) => event.title === item.title && event.season === item.season).at(-1)
+    if (latestEvent?.episode != null
+      && (latestEvent.type !== 'episode_done' || latestEvent.success === false)
+      && !item.upcoming_episodes?.includes(latestEvent.episode)) {
+      return latestEvent.episode
+    }
+    return item.missing_episodes?.find((episode) => !item.upcoming_episodes?.includes(episode))
+      ?? item.episode_numbers?.find((episode) => !item.downloaded_episodes?.includes(episode) && !item.upcoming_episodes?.includes(episode))
+      ?? null
+  }
 
   const searchSources = useCallback(async (url: string, headers: Headers, signal: AbortSignal) => {
     setSourcesLoading(true)
@@ -208,15 +220,10 @@ export function DownloadPage({ entries, events, jobOutput, running, busy, downlo
     setSavingThreads(false)
   }
 
-  const showSources = (item: LibraryEntry, episode?: number) => {
-    const itemEpisode = events.filter((event) => event.title === item.title
-      && (item.kind === 'movie' ? event.season == null : event.season === item.season))
-      .findLast((event) => event.episode != null && (event.type !== 'episode_done' || event.success === false))?.episode
-    const nextMissingEpisode = item.missing_episodes?.[0]
-      ?? (item.episode_numbers ?? []).find((number) => !item.downloaded_episodes?.includes(number) && !item.upcoming_episodes?.includes(number))
+  const showSources = (item: LibraryEntry) => {
     setActiveTab('queue')
     setSelectedId(`${item.kind}:${item.id}`)
-    setSelectedEpisode(item.kind === 'season' ? episode ?? itemEpisode ?? nextMissingEpisode ?? null : null)
+    setSelectedEpisode(targetEpisode(item) ?? null)
     setSelectedAddon(null)
     setSources([])
     setSourcesError(null)
@@ -273,7 +280,7 @@ export function DownloadPage({ entries, events, jobOutput, running, busy, downlo
               <span className={`download-queue-status ${selectedLatest && selectedLatest.type !== 'episode_done' ? 'is-active' : ''}`}>
                 {selectedLatest && selectedLatest.type !== 'episode_done' ? <ArrowDownToLine size={16} /> : activeTab === 'completed' ? <Check size={16} /> : <Circle size={10} />}
               </span>
-              <div><p className="download-eyebrow">{activeTab === 'queue' ? 'SELECTED FROM QUEUE' : 'COMPLETED ITEM'}</p><h3>{selected.title}</h3><p>{selected.kind === 'movie' ? 'Movie' : `Season ${String(selected.season ?? 1).padStart(2, '0')}`}{selectedLatest ? ` · ${transferStatus(selectedLatest)}` : ''}</p></div>
+              <div><p className="download-eyebrow">{activeTab === 'queue' ? 'SELECTED FROM QUEUE' : 'COMPLETED ITEM'}</p><div className="download-selected-title"><h3>{selected.title}</h3>{targetEpisode(selected, selectedLatest) != null && <Badge variant="outline">S{String(selected.season ?? 1).padStart(2, '0')}E{String(targetEpisode(selected, selectedLatest)).padStart(2, '0')}</Badge>}</div><p>{selected.kind === 'movie' ? 'Movie' : `Season ${String(selected.season ?? 1).padStart(2, '0')}`}{selectedLatest ? ` · ${transferStatus(selectedLatest)}` : ''}</p></div>
             </div>
             <div className="download-selected-stats"><div><strong>{selected.missing}</strong><span>{selected.kind === 'movie' ? 'movie to download' : 'episodes to download'}</span></div><div><strong>{selected.downloaded}/{selected.total}</strong><span>already in your library</span></div></div>
             {selectedLatest && <div className="download-selected-progress"><div><span>{selectedLatest.season != null && selectedLatest.episode != null ? `S${String(selectedLatest.season).padStart(2, '0')}E${String(selectedLatest.episode).padStart(2, '0')}` : 'Movie'}</span><span>{selectedLatest.type === 'episode_done' ? selectedLatest.success ? 'Complete' : 'Failed' : `${selectedProgress}%`}</span></div><Progress value={selectedProgress} aria-label={`${selected.title} progress`} /></div>}
@@ -290,10 +297,12 @@ export function DownloadPage({ entries, events, jobOutput, running, busy, downlo
             const episode = latest?.season != null && latest.episode != null
               ? `S${String(latest.season).padStart(2, '0')}E${String(latest.episode).padStart(2, '0')}`
               : item.kind === 'movie' ? 'Movie' : `${item.missing} episodes remaining`
+            const target = targetEpisode(item, latest)
+            const itemStatus = latest && (latest.type !== 'episode_done' || latest.success === false) ? ` · ${transferStatus(latest)}` : ''
             return <article className="download-item-card" key={`${item.kind}-${item.id}`}>
-              <div className="download-item-copy"><span className={`download-queue-status ${latest && latest.type !== 'episode_done' ? 'is-active' : ''}`}>{latest && latest.type !== 'episode_done' ? <ArrowDownToLine size={14} /> : activeTab === 'completed' ? <Check size={14} /> : <Circle size={9} />}</span><div><strong>{item.title}</strong><small>{episode}{latest ? ` · ${transferStatus(latest)}` : ''}</small></div></div>
+              <div className="download-item-copy"><span className={`download-queue-status ${latest && latest.type !== 'episode_done' ? 'is-active' : ''}`}>{latest && latest.type !== 'episode_done' ? <ArrowDownToLine size={14} /> : activeTab === 'completed' ? <Check size={14} /> : <Circle size={9} />}</span><div><span className="download-item-title"><strong>{item.title}</strong>{target != null && <Badge variant="outline">S{String(item.season ?? 1).padStart(2, '0')}E{String(target).padStart(2, '0')}</Badge>}</span><small>{episode}{itemStatus}</small></div></div>
               <div className="download-item-progress"><Progress value={itemProgress} aria-label={`${item.title} progress`} /><span>{latest ? `${itemProgress}%` : activeTab === 'completed' ? 'Complete' : `${item.downloaded}/${item.total}`}</span></div>
-              {activeTab === 'queue' && <Button size="sm" onClick={() => showSources(item, latest?.type === 'episode_done' && latest.success ? undefined : latest?.episode ?? undefined)} disabled={busy || running} aria-label={`Choose a source for ${item.title}`}>Sources</Button>}
+              {activeTab === 'queue' && <Button size="sm" onClick={() => showSources(item)} disabled={busy || running} aria-label={`Choose a source for ${item.title}`}>Sources</Button>}
               <Button variant="outline" size="sm" onClick={() => selectQueueItem(`${item.kind}:${item.id}`, false)} aria-label={`Show ${item.title} download details`}><Activity data-icon="inline-start" />Details</Button>
             </article>
           })}</div> : <p className="download-queue-empty">{activeTab === 'queue' ? updating ? 'Updating the library…' : 'No missing items in the library.' : 'No fully downloaded items yet.'}</p>}

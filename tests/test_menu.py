@@ -220,6 +220,17 @@ def test_cron_entrypoint_delegates_to_same_appservice_with_presets(monkeypatch):
     ]
 
 
+def test_job_log_name_matches_appservice_action_precedence(monkeypatch):
+    import sys
+    from py_stremio import main
+
+    monkeypatch.setattr(sys, "argv", ["py-stremio", "--validate", "--download"])
+    assert main._job_name_from_argv() == "download"
+
+    monkeypatch.setattr(sys, "argv", ["py-stremio", "--find-addons"])
+    assert main._job_name_from_argv() == "discover-addons"
+
+
 def test_cron_entrypoint_download_uses_shared_parser_with_cron_presets(monkeypatch):
     from py_stremio.app import AppService
 
@@ -397,15 +408,126 @@ def test_root_cli_flag_equals_syntax(monkeypatch):
 
 
 def test_key_cli_flag_overrides_env(monkeypatch):
-    """The ``--key NAME=VALUE`` flag must promote a one-off env var."""
+    """The ``--key NAME=VALUE`` flag updates the live settings and is consumed."""
     import os
     import sys
     from py_stremio import main
+    from py_stremio.components.configs.app_settings import settings
 
-    sys.argv = ["py-stremio", "--key", "DOWNLOAD_THREADS=8"]
-    try:
-        overrides = main._apply_cli_env_overrides()
-    finally:
-        sys.argv = ["py-stremio"]
+    monkeypatch.setattr(sys, "argv", ["py-stremio", "--key", "DOWNLOAD_THREADS=8", "--download"])
+    monkeypatch.setitem(os.environ, "DOWNLOAD_THREADS", os.environ.get("DOWNLOAD_THREADS", "2"))
+    monkeypatch.setattr(settings, "DOWNLOAD_THREADS", settings.DOWNLOAD_THREADS)
+
+    overrides = main._apply_cli_env_overrides()
+
     assert overrides == {"DOWNLOAD_THREADS": "8"}
     assert os.environ.get("DOWNLOAD_THREADS") == "8"
+    assert settings.DOWNLOAD_THREADS == 8
+    assert sys.argv == ["py-stremio", "--download"]
+
+
+def test_key_cli_flag_redacts_credentials_in_summary(monkeypatch):
+    import os
+    import sys
+    from py_stremio import main
+    from py_stremio.components.configs.app_settings import settings
+
+    monkeypatch.setattr(sys, "argv", ["py-stremio", "--key", "REAL_DEBRID_API_KEY=test-secret"])
+    monkeypatch.setitem(os.environ, "REAL_DEBRID_API_KEY", os.environ.get("REAL_DEBRID_API_KEY", ""))
+    monkeypatch.setattr(settings, "REAL_DEBRID_API_KEY", settings.REAL_DEBRID_API_KEY)
+
+    overrides = main._apply_cli_env_overrides()
+
+    assert overrides == {"REAL_DEBRID_API_KEY": "test-secret"}
+    assert main._safe_override_summary(overrides) == {"REAL_DEBRID_API_KEY": "<redacted>"}
+    assert settings.REAL_DEBRID_API_KEY == "test-secret"
+
+
+def test_safe_override_summary_redacts_tokens_embedded_in_urls():
+    from py_stremio.main import _safe_override_summary
+
+    summary = _safe_override_summary({
+        "STREMIO_ADDON_URL": "https://addons.example/realdebrid=test-secret/manifest.json",
+    })
+
+    assert "test-secret" not in summary["STREMIO_ADDON_URL"]
+    assert "***REDACTED***" in summary["STREMIO_ADDON_URL"]
+
+
+def test_run_reapplies_cli_setting_after_saved_preferences_load(monkeypatch):
+    import os
+    import sys
+    from py_stremio import main
+    from py_stremio.components.configs.app_settings import settings
+
+    monkeypatch.setattr(sys, "argv", ["py-stremio", "--key", "DOWNLOAD_THREADS=8", "--run"])
+    monkeypatch.setitem(os.environ, "DOWNLOAD_THREADS", os.environ.get("DOWNLOAD_THREADS", "2"))
+    monkeypatch.setattr(settings, "DOWNLOAD_THREADS", settings.DOWNLOAD_THREADS)
+    observed = []
+
+    class FakeAppService:
+        def __init__(self):
+            settings.DOWNLOAD_THREADS = 2
+
+        def run(self, **kwargs):
+            observed.append((settings.DOWNLOAD_THREADS, kwargs["cli_overrides"]))
+
+    monkeypatch.setattr(main, "AppService", FakeAppService)
+
+    main.run()
+
+    assert observed == [(8, {"DOWNLOAD_THREADS": "8"})]
+
+
+def test_root_folder_hyphenated_equals_alias(monkeypatch):
+    import os
+    import sys
+    from py_stremio import main
+    from py_stremio.components.configs.app_settings import settings
+
+    monkeypatch.setattr(sys, "argv", ["py-stremio", "--root-folder=/tmp/alt-library"])
+    monkeypatch.setattr(settings, "ROOT_FOLDER", settings.ROOT_FOLDER)
+    monkeypatch.setattr(settings, "SERIES_FOLDER", settings.SERIES_FOLDER)
+    monkeypatch.setattr(settings, "MOVIES_FOLDER", settings.MOVIES_FOLDER)
+    monkeypatch.setitem(os.environ, "ROOT_FOLDER", os.environ.get("ROOT_FOLDER", ""))
+
+    overrides = main._apply_cli_env_overrides()
+
+    assert overrides == {"ROOT_FOLDER": "/tmp/alt-library"}
+    assert settings.ROOT_FOLDER.as_posix() == "/tmp/alt-library"
+    assert sys.argv == ["py-stremio"]
+
+
+def test_show_config_applies_global_root_override_first(monkeypatch):
+    import os
+    import sys
+    from py_stremio import main
+    from py_stremio.components.configs.app_settings import settings
+
+    monkeypatch.setattr(sys, "argv", ["py-stremio", "--root-folder=/tmp/config-root", "--show-config"])
+    monkeypatch.setattr(settings, "ROOT_FOLDER", settings.ROOT_FOLDER)
+    monkeypatch.setattr(settings, "SERIES_FOLDER", settings.SERIES_FOLDER)
+    monkeypatch.setattr(settings, "MOVIES_FOLDER", settings.MOVIES_FOLDER)
+    monkeypatch.setitem(os.environ, "ROOT_FOLDER", os.environ.get("ROOT_FOLDER", ""))
+    printed = []
+    monkeypatch.setattr(main, "_print_resolved_config", lambda: printed.append(settings.ROOT_FOLDER.as_posix()))
+
+    main.run()
+
+    assert printed == ["/tmp/config-root"]
+
+
+def test_resolved_config_redacts_addon_url_secrets(monkeypatch, capsys):
+    from py_stremio import main
+    from py_stremio.components.configs.app_settings import settings
+
+    monkeypatch.setattr(settings, "STREMIO_ADDON_URL", "https://addons.example/realdebrid/test-secret/manifest.json")
+    monkeypatch.setattr(settings, "STREMIO_ADDON_URL_BASE", "https://addons.example/config?token=test-secret")
+
+    main._print_resolved_config()
+    output = capsys.readouterr().out
+
+    assert "test-secret" not in output
+    assert output.count("***REDACTED***") == 2
+    assert "ALLDEBRID_API_KEY     = " in output
+    assert "<unset}" not in output

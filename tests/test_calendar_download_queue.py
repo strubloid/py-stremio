@@ -81,10 +81,105 @@ def test_calendar_update_catches_up_and_does_not_repeat_completed_episode(tmp_pa
     assert first["completed"] == 1
     assert second["evaluated"] == 0
     assert downloads == [3]
+    assert state is not None
     assert state["status"] == "downloaded"
     assert state["attempt_count"] == 1
     assert state["completed_at"] is not None
     assert state["file_rel_path"] == "series/Example Show/s01/Example.Show.S01E03.mkv"
+    close_connection()
+
+
+def test_configuration_fallback_does_not_queue_episode_with_future_calendar_release(tmp_path, monkeypatch):
+    from py_stremio.components.configs.app_settings import settings
+
+    monkeypatch.setenv("PY_STREMIO_DB", str(tmp_path / "future-calendar-episode.sqlite"))
+    monkeypatch.setattr("py_stremio.storage.compat._storage_backend", "sqlite")
+    monkeypatch.setattr(settings, "DRY_RUN", True)
+    close_connection()
+    init_db()
+    series_id = get_or_create_series("One Punch Man", "series/One Punch Man", "tt4508902")
+    get_or_create_season(series_id, 3, "series/One Punch Man/s03", {
+        "enabled": True,
+        "episode_count": 13,
+        "available_episodes": [13],
+    })
+    release_at = (datetime.now(timezone.utc) + timedelta(days=30)).isoformat()
+    with transaction() as conn:
+        conn.execute(
+            """INSERT INTO calendar_episodes(series_id, season, episode, title, release_at)
+               VALUES (?, 3, 13, 'Episode 13', ?)""",
+            (series_id, release_at),
+        )
+    monkeypatch.setattr(calendar, "refresh_calendar", lambda **_kwargs: {"updated": 0, "failed": 0})
+
+    result = calendar.update_calendar_downloads(force_refresh=False)
+
+    assert result["evaluated"] == 0
+    assert fetchone(
+        "SELECT status FROM episode_download_state WHERE series_id=? AND season=3 AND episode=13",
+        (series_id,),
+    ) is None
+    close_connection()
+
+
+def test_configuration_fallback_still_queues_missing_episode_without_future_date(tmp_path, monkeypatch):
+    from py_stremio.components.configs.app_settings import settings
+
+    monkeypatch.setenv("PY_STREMIO_DB", str(tmp_path / "unlisted-calendar-episode.sqlite"))
+    monkeypatch.setattr("py_stremio.storage.compat._storage_backend", "sqlite")
+    monkeypatch.setattr(settings, "DRY_RUN", True)
+    close_connection()
+    init_db()
+    series_id = get_or_create_series("Example", "series/Example", "tt1234567")
+    get_or_create_season(series_id, 1, "series/Example/s01", {
+        "enabled": True,
+        "episode_count": 2,
+        "available_episodes": [1, 2],
+    })
+    monkeypatch.setattr(calendar, "refresh_calendar", lambda **_kwargs: {"updated": 0, "failed": 0})
+
+    result = calendar.update_calendar_downloads(force_refresh=False)
+
+    assert result["evaluated"] == 2
+    close_connection()
+
+
+def test_calendar_schedule_does_not_fallback_to_undated_configured_episodes(tmp_path, monkeypatch):
+    from py_stremio.components.configs.app_settings import settings
+
+    monkeypatch.setenv("PY_STREMIO_DB", str(tmp_path / "complete-season-calendar.sqlite"))
+    monkeypatch.setattr("py_stremio.storage.compat._storage_backend", "sqlite")
+    monkeypatch.setattr(settings, "DRY_RUN", True)
+    close_connection()
+    init_db()
+    now = datetime.now(timezone.utc)
+    series_id = get_or_create_series("One Punch Man", "series/One Punch Man", "tt4508902")
+    get_or_create_season(series_id, 3, "series/One Punch Man/s03", {
+        "enabled": True,
+        "episode_count": 15,
+        "available_episodes": list(range(1, 16)),
+    })
+    with transaction() as conn:
+        conn.executemany(
+            """INSERT INTO calendar_episodes(series_id, season, episode, title, release_at)
+               VALUES (?, 3, ?, ?, ?)""",
+            [
+                (series_id, episode, f"Episode {episode}", (now - timedelta(days=1)).isoformat())
+                for episode in range(1, 13)
+            ] + [
+                (series_id, 13, "Episode 13", (now + timedelta(days=14)).isoformat()),
+                (series_id, 14, "Episode 14", (now + timedelta(days=21)).isoformat()),
+            ],
+        )
+    monkeypatch.setattr(calendar, "refresh_calendar", lambda **_kwargs: {"updated": 0, "failed": 0})
+
+    result = calendar.update_calendar_downloads(force_refresh=False)
+
+    assert result["evaluated"] == 12
+    assert fetchone(
+        "SELECT status FROM episode_download_state WHERE series_id=? AND season=3 AND episode=15",
+        (series_id,),
+    ) is None
     close_connection()
 
 
@@ -101,13 +196,17 @@ def test_failed_calendar_refresh_preserves_cached_schedule_and_success_timestamp
         "release_at": "2025-02-01T12:00:00+00:00",
     }])
     assert calendar.refresh_series_calendar(series_id, "tt1234567", force=True)
-    original_sync = fetchone("SELECT refreshed_at FROM calendar_sync WHERE series_id=?", (series_id,))["refreshed_at"]
+    original_sync_row = fetchone("SELECT refreshed_at FROM calendar_sync WHERE series_id=?", (series_id,))
+    assert original_sync_row is not None
+    original_sync = original_sync_row["refreshed_at"]
     monkeypatch.setattr(calendar, "get_series_calendar_episodes", lambda _imdb: None)
 
     assert not calendar.refresh_series_calendar(series_id, "tt1234567", force=True)
 
     event = fetchone("SELECT title FROM calendar_episodes WHERE series_id=?", (series_id,))
     sync = fetchone("SELECT refreshed_at, last_error, coverage FROM calendar_sync WHERE series_id=?", (series_id,))
+    assert event is not None
+    assert sync is not None
     assert event["title"] == "Known release"
     assert sync["refreshed_at"] == original_sync
     assert sync["last_error"] == "ValueError"
@@ -137,6 +236,7 @@ def test_calendar_response_projects_ledger_status_without_mutating_it(tmp_path, 
 
     event = next(item for item in month["events"] if item["series_id"] == series_id)
     state = fetchone("SELECT status FROM episode_download_state WHERE series_id=?", (series_id,))
+    assert state is not None
     assert event["status"] == "failed"
     assert event["display_status"] == "failed"
     assert state["status"] == "failed"
@@ -214,7 +314,9 @@ def test_concurrent_calendar_updates_claim_episode_once(tmp_path, monkeypatch):
 
     assert len(process_calls) == 1
     assert sum(item["completed"] for item in results) == 1
-    assert fetchone(
+    state = fetchone(
         "SELECT status FROM episode_download_state WHERE series_id=? AND season=1 AND episode=1", (series_id,)
-    )["status"] == "downloaded"
+    )
+    assert state is not None
+    assert state["status"] == "downloaded"
     close_connection()

@@ -71,6 +71,7 @@ def test_get_movie_metadata_includes_imdb_poster_url(monkeypatch):
 
     metadata = get_movie_metadata("Example Film")
 
+    assert metadata is not None
     assert metadata["poster_url"] == "https://m.media-amazon.com/images/example-poster.jpg"
 
 
@@ -90,6 +91,7 @@ def test_get_movie_metadata_includes_imdb_release_date(monkeypatch):
 
     metadata = get_movie_metadata("Example Film")
 
+    assert metadata is not None
     assert metadata["release_date"] == "2025-03-14"
 
 
@@ -111,6 +113,7 @@ def test_get_movie_metadata_uses_supplied_imdb_id_for_cinemeta_artwork(monkeypat
 
     metadata = get_movie_metadata("Ambiguous title", "tt4455667")
 
+    assert metadata is not None
     assert metadata["imdb_id"] == "tt4455667"
     assert metadata["title"] == "Canonical Film"
     assert metadata["background_url"].endswith("tt4455667/img")
@@ -141,6 +144,7 @@ def test_get_series_metadata_includes_imdb_poster_and_season_thumbnail(monkeypat
 
     metadata = get_series_metadata("Example Show", 2)
 
+    assert metadata is not None
     assert metadata["poster_url"] == "https://m.media-amazon.com/images/example-show.jpg"
     assert metadata["season_poster_url"] == "https://images.example/s02e01.jpg"
     assert metadata["background_url"] == "https://images.example/background.jpg"
@@ -645,3 +649,36 @@ def test_get_series_metadata_counts_tba_episodes_that_have_already_aired(monkeyp
         "available_episodes": [1, 2, 3],
         "season_exists": True,
     }
+
+
+def test_get_series_metadata_separates_future_release_from_available_episodes(monkeypatch):
+    def fake_get(url, timeout, **kwargs):
+        if "/catalog/" in url:
+            return FakeResponse({"metas": [{"imdb_id": "tt4508902", "name": "One Punch Man"}]})
+        return FakeResponse({
+            "meta": {
+                "imdb_id": "tt4508902",
+                "name": "One Punch Man",
+                "videos": [
+                    {"season": 3, "episode": 12, "name": "Episode 12", "released": "2026-12-01T00:00:00Z"},
+                    {"season": 3, "episode": 13, "name": "Episode 13", "released": "2027-01-05T00:00:00Z"},
+                    {"season": 3, "episode": 14, "name": "Episode 14", "released": "2027-01-12T00:00:00Z"},
+                    {"season": 3, "episode": 15, "name": "Episode 15"},
+                    {"season": 3, "episode": 16, "name": "TBA"},
+                ],
+            }
+        })
+
+    monkeypatch.setattr("py_stremio.components.stremio.stremio_metadata.httpx.get", fake_get)
+    monkeypatch.setattr(
+        "py_stremio.components.stremio.stremio_metadata._current_datetime",
+        lambda: datetime(2026, 12, 15, tzinfo=timezone.utc),
+    )
+
+    metadata = get_series_metadata("One Punch Man", 3)
+
+    assert metadata is not None
+    assert metadata["available_episodes"] == [12]
+    assert metadata["episode_count"] == 12
+    assert metadata["upcoming_episodes"] == [13, 14]
+    assert metadata["unavailable_episodes"] == [15]

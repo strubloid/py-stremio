@@ -13,7 +13,7 @@ import threading
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 from uuid import uuid4
 
 from fastapi import BackgroundTasks, FastAPI, Header, HTTPException, Query, Response, WebSocket, WebSocketDisconnect
@@ -239,9 +239,11 @@ def library(authorization: str | None = Header(default=None)) -> dict:
     )
     seasons_by_series: dict[int, dict[int, set[int]]] = {}
     upcoming_by_season: dict[tuple[int, int], set[int]] = {}
+    scheduled_by_season: dict[tuple[int, int], set[int]] = {}
     now = datetime.now(timezone.utc)
     for calendar_row in calendar_rows:
         season_key = (calendar_row["series_id"], calendar_row["season"])
+        scheduled_by_season.setdefault(season_key, set()).add(calendar_row["episode"])
         release_at = datetime.fromisoformat(calendar_row["release_at"].replace("Z", "+00:00"))
         if release_at.tzinfo is None:
             release_at = release_at.replace(tzinfo=timezone.utc)
@@ -290,13 +292,19 @@ def library(authorization: str | None = Header(default=None)) -> dict:
     for row in seasons:
         available = _decode_json(row["available_episodes"], None)
         configured_episodes = set(available or range(1, int(row["episode_count"] or 0) + 1))
-        upcoming = sorted(upcoming_by_season.get((row["series_id"], row["season"]), set()))
+        season_key = (row["series_id"], row["season"])
+        upcoming = sorted(upcoming_by_season.get(season_key, set()))
         released = seasons_by_series.get(row["series_id"], {}).get(row["season"], set())
-        known_episodes = configured_episodes | released | set(upcoming)
-        download_candidates = (configured_episodes | released) - set(upcoming)
-        episode_total = len(download_candidates)
-        downloaded_count = downloaded_by_owner.get(("season", row["id"]), 0)
+        scheduled = scheduled_by_season.get(season_key, set())
         downloaded_episode_set = set(downloaded_episodes.get(row["id"], []))
+        if scheduled:
+            known_episodes = scheduled | downloaded_episode_set
+            download_candidates = released
+        else:
+            known_episodes = configured_episodes | released | set(upcoming)
+            download_candidates = (configured_episodes | released) - set(upcoming)
+        episode_total = len(download_candidates | downloaded_episode_set)
+        downloaded_count = downloaded_by_owner.get(("season", row["id"]), 0)
         missing_episodes = sorted(download_candidates - downloaded_episode_set)
         missing = len(missing_episodes)
         missing_total += missing
@@ -358,10 +366,10 @@ def library_season_episodes(season_id: int, authorization: str | None = Header(d
     if season["imdb_id"]:
         from py_stremio.services.calendar import refresh_series_calendar
 
-        now = datetime.now(timezone.utc).isoformat()
+        now_iso = datetime.now(timezone.utc).isoformat()
         future = fetchone(
             "SELECT COUNT(*) AS count FROM calendar_episodes WHERE series_id=? AND season=? AND release_at>?",
-            (season["series_id"], season["season"], now),
+            (season["series_id"], season["season"], now_iso),
         )
         latest = fetchone("SELECT MAX(season) AS season FROM seasons WHERE series_id=?", (season["series_id"],))
         season_has_no_known_upcoming = not future or future["count"] == 0
@@ -748,7 +756,12 @@ def add_series_season(
     folder = ScannedFolder(season_path, FolderType.SERIES, series_path, season_number=request.season)
     sync_catalog_from_folders([folder], remove_missing=False)
     season = fetchone("SELECT * FROM seasons WHERE id=?", (season_id,))
-    return {"id": season_id, "season": request.season, "enabled": True, "watched": bool(season["watched"])}
+    return {
+        "id": season_id,
+        "season": request.season,
+        "enabled": True,
+        "watched": bool(season["watched"]) if season is not None else False,
+    }
 
 
 @app.delete("/api/library/{kind}/{item_id}")
@@ -1164,19 +1177,19 @@ def installed_addons(authorization: str | None = Header(default=None)) -> dict:
                 "behaviorHints": {"configurable": False, "configurationRequired": False},
             },
         })
-    for provider in create_addon_manager().addons:
-        url = _addon_url(provider)
+    for addon in create_addon_manager().addons:
+        url = _addon_url(addon)
         identity = _addon_identity_url(url)
         if identity in by_transport or identity in official_identities or identity in imported_identities:
             continue
-        provider_type = type(provider)
+        addon_type = type(addon)
         category = "stremio" if identity in stremio_inventory_identities else (
             "local" if identity in local_inventory_identities else "builtin"
         )
         items.append({
             "instance_id": _active_addon_id(url),
             "url": _display_addon_url(url),
-            "source": "custom" if provider_type.__name__ == "UrlAddon" else "application",
+            "source": "custom" if addon_type.__name__ == "UrlAddon" else "application",
             "category": category,
             "managed": False,
             "protected": False,
@@ -1184,8 +1197,8 @@ def installed_addons(authorization: str | None = Header(default=None)) -> dict:
             "enabled": True,
             "installed": True,
             "manifest": {
-                "id": f"{provider_type.__module__}.{provider_type.__name__}",
-                "name": getattr(provider, "name", provider_type.__name__),
+                "id": f"{addon_type.__module__}.{addon_type.__name__}",
+                "name": getattr(addon, "name", addon_type.__name__),
                 "types": ["movie", "series"],
                 "resources": ["stream"],
                 "description": "Registered in py-stremio's active stream provider registry.",
@@ -1193,41 +1206,6 @@ def installed_addons(authorization: str | None = Header(default=None)) -> dict:
             },
         })
     return {"addons": items}
-
-
-@app.get("/api/addons/export")
-def export_addon_collection(authorization: str | None = Header(default=None)) -> JSONResponse:
-    _authorize(authorization)
-    from py_stremio.components.addons.management import export_collection
-
-    return JSONResponse(
-        content=export_collection(),
-        headers={
-            "Cache-Control": "no-store",
-            "Content-Disposition": 'attachment; filename="py-stremio-addons.json"',
-        },
-    )
-
-
-@app.post("/api/addons/import")
-def import_addon_collection(
-    request: AddonCollectionDocument,
-    authorization: str | None = Header(default=None),
-) -> dict:
-    _authorize(authorization)
-    import json
-    from py_stremio.components.addons.management import replace_collection
-
-    document = request.model_dump()
-    if len(json.dumps(document, separators=(",", ":"), ensure_ascii=False).encode("utf-8")) > 5 * 1024 * 1024:
-        raise HTTPException(status_code=413, detail="The addon collection exceeds the 5 MiB size limit.")
-    try:
-        result = replace_collection(document)
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from None
-    except Exception:
-        raise HTTPException(status_code=422, detail="The addon collection could not be applied safely.") from None
-    return {"status": "replaced", **result}
 
 
 @app.get("/api/addons/export")
@@ -1638,7 +1616,11 @@ def _publish_job_output(name: str, message: str, item: dict | None = None) -> No
     status = "failed" if message.startswith("✗") else (
         "running" if message.startswith(("Starting", "Scanning", "Checking", "Refreshing", "Found")) else "complete"
     )
-    line = {"message": message, "timestamp": datetime.now(timezone.utc).isoformat(), "status": status}
+    line: dict[str, Any] = {
+        "message": message,
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "status": status,
+    }
     if item:
         line["item"] = item
     with _job_lock:
@@ -1885,6 +1867,31 @@ def _queue_library_download(background_tasks: BackgroundTasks, item_data: dict) 
     return {"job": "download-quick", "status": "queued", "library_item": item_data}
 
 
+def _reject_upcoming_episode(series_id: int, season: int, episode: int) -> None:
+    from py_stremio.storage.db import fetchone
+
+    scheduled = fetchone(
+        "SELECT release_at FROM calendar_episodes WHERE series_id=? AND season=? AND episode=?",
+        (series_id, season, episode),
+    )
+    if scheduled is None:
+        season_schedule = fetchone(
+            "SELECT 1 FROM calendar_episodes WHERE series_id=? AND season=? LIMIT 1",
+            (series_id, season),
+        )
+        if season_schedule:
+            raise HTTPException(status_code=409, detail="This episode is not in the current release schedule")
+        return
+    try:
+        release_at = datetime.fromisoformat(scheduled["release_at"].replace("Z", "+00:00"))
+    except (AttributeError, TypeError, ValueError):
+        raise HTTPException(status_code=409, detail="This episode has an invalid scheduled release date") from None
+    if release_at.tzinfo is None:
+        release_at = release_at.replace(tzinfo=timezone.utc)
+    if release_at > datetime.now(timezone.utc):
+        raise HTTPException(status_code=409, detail="This episode has not been released yet")
+
+
 @app.post("/api/library/{kind}/{item_id}/download", status_code=202)
 def start_library_item_download(
     kind: Literal["season", "movie"],
@@ -1897,7 +1904,8 @@ def start_library_item_download(
     from py_stremio.storage.db import fetchone
 
     table = "seasons" if kind == "season" else "movies"
-    row = fetchone(f"SELECT id, enabled FROM {table} WHERE id=?", (item_id,))
+    season_column = ", season, series_id" if kind == "season" else ""
+    row = fetchone(f"SELECT id, enabled{season_column} FROM {table} WHERE id=?", (item_id,))
     if row is None:
         raise HTTPException(status_code=404, detail="Library item not found")
     if not row["enabled"]:
@@ -1915,6 +1923,8 @@ def start_library_item_download(
             raise HTTPException(status_code=400, detail="Selected source is not a configured addon")
     if request and request.episode is not None and kind != "season":
         raise HTTPException(status_code=400, detail="Episode selection only applies to seasons")
+    if request and request.episode is not None:
+        _reject_upcoming_episode(row["series_id"], row["season"], request.episode)
     return _queue_library_download(background_tasks, {"kind": kind, "id": item_id, "addon_url": addon_url, "episode": request.episode if request else None})
 
 
@@ -1933,13 +1943,14 @@ def library_item_sources_stream(
 
     if kind == "season":
         row = fetchone(
-            "SELECT series.title AS title, series.imdb_id AS imdb_id, seasons.season AS season FROM seasons JOIN series ON series.id=seasons.series_id WHERE seasons.id=?",
+            "SELECT series.id AS series_id, series.title AS title, series.imdb_id AS imdb_id, seasons.season AS season FROM seasons JOIN series ON series.id=seasons.series_id WHERE seasons.id=?",
             (item_id,),
         )
         if row is None:
             raise HTTPException(status_code=404, detail="Library item not found")
         if episode is None:
             raise HTTPException(status_code=400, detail="An episode number is required for a season source search")
+        _reject_upcoming_episode(row["series_id"], row["season"], episode)
         kind_name = "series"
         stremio_id = build_stremio_id(row["imdb_id"], row["title"], row["season"], episode)
     else:

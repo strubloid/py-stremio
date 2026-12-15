@@ -202,13 +202,29 @@ def _video_release_datetime(video: dict) -> datetime | None:
     if not date_text:
         return None
     try:
-        return datetime.fromisoformat(str(date_text).replace("Z", "+00:00"))
+        parsed = datetime.fromisoformat(str(date_text).replace("Z", "+00:00"))
+        if parsed.tzinfo is None:
+            return parsed.replace(tzinfo=timezone.utc)
+        return parsed.astimezone(timezone.utc)
     except ValueError:
         return None
 
 
 def _episode_number(video: dict) -> int:
     return int(video.get("episode") or video.get("number") or 0)
+
+
+def _is_undated_generic_episode(video: dict) -> bool:
+    episode = _episode_number(video)
+    name = str(video.get("name") or "").strip().casefold()
+    return (
+        episode > 0
+        and name in {f"episode {episode}", f"episode #{episode}"}
+        and not (video.get("overview") or video.get("description") or "").strip()
+        and str(video.get("rating") or "").strip() in ("", "0", "0.0")
+        and not video.get("tvdb_id")
+        and _video_release_datetime(video) is None
+    )
 
 
 def _is_placeholder_episode(video: dict) -> bool:
@@ -222,6 +238,7 @@ def _is_placeholder_episode(video: dict) -> bool:
     has_external_episode_id = bool(video.get("tvdb_id"))
     placeholder_episode_name = name == placeholder_name and not has_external_episode_id
     tba_name = name in {"tba", "tbd"}
+    release_date = _video_release_datetime(video)
 
     # Rows named exactly "Episode #N.M" are a Cinemeta convention for an
     # announced season that has no real episode data yet. The release date
@@ -230,9 +247,11 @@ def _is_placeholder_episode(video: dict) -> bool:
     if placeholder_episode_name and not has_description and rating in ("", "0", "0.0"):
         return True
 
+    if _is_undated_generic_episode(video):
+        return True
+
     # For TBA/TBD rows, a release date in the past means the episode has
     # aired even if Cinemeta hasn't updated the name/description/rating yet.
-    release_date = _video_release_datetime(video)
     if release_date is not None and (release_date <= _current_datetime() or has_external_episode_id):
         return False
 
@@ -401,6 +420,21 @@ def _series_metadata_from_search_meta(search_meta: dict, title: str, season: int
         for video in videos
         if video.get("season") == season and _episode_number(video) > 0 and _is_available_episode(video)
     })
+    upcoming_episodes = sorted({
+        _episode_number(video)
+        for video in videos
+        if video.get("season") == season
+        and _episode_number(video) > 0
+        and not _is_placeholder_episode(video)
+        and (release_at := _video_release_datetime(video)) is not None
+        and release_at > _current_datetime()
+    })
+    unavailable_episodes = sorted({
+        _episode_number(video)
+        for video in videos
+        if video.get("season") == season
+        and _is_undated_generic_episode(video)
+    })
     episode_count = max(season_episodes) if season_episodes else None
     metadata = {
         "imdb_id": meta.get("imdb_id") or imdb_id,
@@ -409,6 +443,10 @@ def _series_metadata_from_search_meta(search_meta: dict, title: str, season: int
         "available_episodes": season_episodes,
         "season_exists": bool(season_episodes),
     }
+    if upcoming_episodes:
+        metadata["upcoming_episodes"] = upcoming_episodes
+    if unavailable_episodes:
+        metadata["unavailable_episodes"] = unavailable_episodes
     season_video = next((video for video in videos if video.get("season") == season and video.get("thumbnail")), None)
     poster_url = _get_imdb_title_page_data(imdb_id)[1] or meta.get("poster") or search_meta.get("poster")
     if poster_url:

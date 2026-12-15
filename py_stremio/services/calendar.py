@@ -6,6 +6,7 @@ import os
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
+from typing import Any, cast
 from uuid import uuid4
 
 from py_stremio.components.stremio.stremio_metadata import get_series_calendar_episodes
@@ -225,8 +226,22 @@ def update_calendar_downloads(
            ORDER BY e.release_at, e.series_id, e.season, e.episode LIMIT ?""",
         (cutoff.isoformat(), now.isoformat(), max(1, max_items)),
     )
-    candidates = [dict(row) | {"origin": "calendar"} for row in scheduled_candidates]
+    candidates: list[dict[str, Any]] = [
+        cast(dict[str, Any], dict(row) | {"origin": "calendar"})
+        for row in scheduled_candidates
+    ]
     scheduled_ids = {(row["series_id"], row["season"], row["episode"]) for row in scheduled_candidates}
+    upcoming_ids = {
+        (row["series_id"], row["season"], row["episode"])
+        for row in fetchall(
+            "SELECT series_id, season, episode FROM calendar_episodes WHERE release_at>?",
+            (cutoff.isoformat(),),
+        )
+    }
+    calendar_seasons = {
+        (row["series_id"], row["season"])
+        for row in fetchall("SELECT DISTINCT series_id, season FROM calendar_episodes")
+    }
     configured_seasons = fetchall(
         """SELECT s.id AS series_id, s.rel_path AS series_path, sn.id AS season_id,
                   sn.season, sn.rel_path AS season_path, sn.enabled, sn.watched,
@@ -235,6 +250,8 @@ def update_calendar_downloads(
            WHERE sn.enabled=1 AND sn.watched=0 ORDER BY s.id, sn.season"""
     )
     for season_row in configured_seasons:
+        if (season_row["series_id"], season_row["season"]) in calendar_seasons:
+            continue
         try:
             configured = json.loads(season_row["available_episodes"] or "null")
         except (TypeError, json.JSONDecodeError):
@@ -244,21 +261,21 @@ def update_calendar_downloads(
         episode_numbers = configured or range(1, int(season_row["episode_count"] or 0) + 1)
         for episode in episode_numbers:
             identity = (season_row["series_id"], season_row["season"], int(episode))
-            if identity in scheduled_ids or int(episode) < 0:
+            if identity in scheduled_ids or identity in upcoming_ids or int(episode) < 0:
                 continue
-            state = fetchone(
+            episode_state = fetchone(
                 "SELECT status, next_attempt_at, attempt_count FROM episode_download_state WHERE series_id=? AND season=? AND episode=?",
                 identity,
             )
-            if state and (state["status"] not in {"pending", "failed"} or
-                          (state["next_attempt_at"] and state["next_attempt_at"] > now.isoformat())):
+            if episode_state and (episode_state["status"] not in {"pending", "failed"} or
+                                  (episode_state["next_attempt_at"] and episode_state["next_attempt_at"] > now.isoformat())):
                 continue
-            candidates.append({
+            candidates.append(cast(dict[str, Any], {
                 **dict(season_row),
                 "episode": int(episode),
                 "origin": "configuration",
-                "attempt_count": state["attempt_count"] if state else 0,
-            })
+                "attempt_count": episode_state["attempt_count"] if episode_state else 0,
+            }))
             scheduled_ids.add(identity)
     candidates.sort(key=lambda row: (row.get("release_at") or "", row["series_id"], row["season"], row["episode"]))
     candidates = candidates[:max(1, max_items)]
@@ -351,10 +368,10 @@ def update_calendar_downloads(
                 (row["season_id"], row["episode"]),
             )
             downloaded_path = (folder / file_row["rel_path"]).resolve() if file_row else None
-            success = bool(downloaded_path and downloaded_path.is_relative_to(folder) and downloaded_path.is_file())
-            if success:
+            success = False
+            if downloaded_path is not None and downloaded_path.is_relative_to(folder) and downloaded_path.is_file():
                 success = downloaded_path.stat().st_size >= minimum_size
-            if success and settings.VALIDATE_DOWNLOAD_STRUCTURE:
+            if success and downloaded_path is not None and settings.VALIDATE_DOWNLOAD_STRUCTURE:
                 success = _validate_video_structure(downloaded_path)
             if not success and shutdown_requested():
                 with transaction() as conn:

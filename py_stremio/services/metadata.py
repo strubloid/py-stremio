@@ -2,11 +2,12 @@
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Callable
 
 from py_stremio.components.configs.app_settings import settings
 from py_stremio.components.configs.config_file import load_config, save_config
-from py_stremio.components.library.library_scanner import Scanner, FolderType
+from py_stremio.components.library.library_scanner import Scanner, FolderType, ScannedFolder
 from py_stremio.components.library.media_file import infer_next_episode_download
 from py_stremio.components.stremio.stremio_client import get_series_imdb_id
 from py_stremio.components.stremio.stremio_metadata import get_movie_metadata, get_series_metadata
@@ -27,6 +28,29 @@ from py_stremio.storage.catalog import (
 
 def _c(text: str, color: str) -> str:
     return f"{color}{text}{RESET}"
+
+
+def _latest_series_seasons(folders: list[ScannedFolder]) -> list[ScannedFolder]:
+    latest_by_series: dict[Path, int] = {}
+    season_by_folder: dict[Path, int | None] = {}
+    for folder in folders:
+        if folder.folder_type != FolderType.SERIES:
+            continue
+        season = folder.season_number
+        if season is None:
+            season = parse_season_from_folder(folder.path.name)
+        season_by_folder[folder.path] = season
+        if season is not None:
+            series_path = folder.path.parent
+            latest_by_series[series_path] = max(latest_by_series.get(series_path, season), season)
+
+    return [
+        folder
+        for folder in folders
+        if folder.folder_type != FolderType.SERIES
+        or season_by_folder.get(folder.path) is None
+        or season_by_folder[folder.path] == latest_by_series.get(folder.path.parent)
+    ]
 
 
 def _persist_config(config_path, config_model, config_data: dict) -> None:
@@ -130,7 +154,7 @@ class MetadataService:
         updated = 0
         rows: list[list[str]] = []
 
-        series_folders = [f for f in folders if f.folder_type == FolderType.SERIES]
+        series_folders = _latest_series_seasons([f for f in folders if f.folder_type == FolderType.SERIES])
         movie_folders = [f for f in folders if f.folder_type == FolderType.MOVIES]
 
         def report_folder(folder, phase: str) -> None:
@@ -143,7 +167,6 @@ class MetadataService:
             progress_callback(f"{phase}: {label}")
 
         def update_series_folder(folder):
-            report_folder(folder, "Refreshing series metadata")
             if item_callback:
                 season = getattr(folder, "season_number", None)
                 item_callback({
@@ -414,6 +437,13 @@ class MetadataService:
                     changed = True
                 new_available = metadata.get("available_episodes")
                 if isinstance(new_available, list):
+                    unavailable_episodes = {
+                        int(ep)
+                        for ep in [
+                            *(metadata.get("upcoming_episodes") or []),
+                            *(metadata.get("unavailable_episodes") or []),
+                        ]
+                    }
                     current_available = config.get("available_episodes")
                     if (
                         current_episode_count is not None
@@ -421,11 +451,13 @@ class MetadataService:
                     ):
                         # Keep any episode number the user has already
                         # declared wanted, even if Cinemeta dropped it.
-                        union = sorted(set(current_available) | set(new_available))
+                        union = sorted((set(current_available) | set(new_available)) - unavailable_episodes)
                         cap = new_episode_count or current_episode_count
                         union = [ep for ep in union if 1 <= ep <= cap]
                         if union != new_available:
                             new_available = union
+                    elif unavailable_episodes:
+                        new_available = [ep for ep in new_available if int(ep) not in unavailable_episodes]
                     if config.get("available_episodes") != new_available:
                         config["available_episodes"] = new_available
                         changed = True

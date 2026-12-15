@@ -1,5 +1,5 @@
 """Dashboard library and watch-state API behavior."""
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from fastapi.testclient import TestClient
 
@@ -133,7 +133,7 @@ def test_season_episode_metadata_includes_titles_and_thumbnail_artwork(tmp_path,
     close_connection()
 
 
-def test_library_counts_aired_calendar_episodes_missing_from_config_metadata(tmp_path, monkeypatch):
+def test_library_ignores_undated_configured_episodes_when_calendar_data_exists(tmp_path, monkeypatch):
     monkeypatch.setenv("PY_STREMIO_DB", str(tmp_path / "calendar-library.sqlite"))
     monkeypatch.setattr("py_stremio.storage.compat._storage_backend", "sqlite")
     monkeypatch.setattr("py_stremio.api.main._schedule_artwork_refresh", lambda: None)
@@ -161,10 +161,11 @@ def test_library_counts_aired_calendar_episodes_missing_from_config_metadata(tmp
         response = client.get("/api/library")
 
     season = next(item for item in response.json()["entries"] if item["id"] == season_id)
-    assert season["episode_numbers"] == [1, 2, 3]
-    assert season["total"] == 3
+    assert season["episode_numbers"] == [1, 3]
+    assert season["total"] == 2
     assert season["downloaded"] == 1
-    assert season["missing"] == 2
+    assert season["missing"] == 1
+    assert season["missing_episodes"] == [3]
     close_connection()
 
 
@@ -210,6 +211,55 @@ def test_library_does_not_count_configured_upcoming_episode_as_missing(tmp_path,
     assert season["missing"] == 0
     assert season["missing_episodes"] == []
     assert season["upcoming_episodes"] == [8]
+    close_connection()
+
+
+def test_complete_calendar_schedule_excludes_undated_configured_episodes_from_queue(tmp_path, monkeypatch):
+    monkeypatch.setenv("PY_STREMIO_DB", str(tmp_path / "complete-season-schedule.sqlite"))
+    monkeypatch.setattr("py_stremio.storage.compat._storage_backend", "sqlite")
+    monkeypatch.setattr("py_stremio.api.main._schedule_artwork_refresh", lambda: None)
+    close_connection()
+    init_db()
+    now = datetime.now(timezone.utc)
+
+    with TestClient(app) as client:
+        series_id = get_or_create_series("One Punch Man", "series/One Punch Man", "tt4508902")
+        season_id = get_or_create_season(series_id, 3, "series/One Punch Man/s03", {
+            "episode_count": 15,
+            "available_episodes": list(range(1, 16)),
+        })
+        with transaction() as conn:
+            conn.execute(
+                "INSERT INTO calendar_sync(series_id, refreshed_at, coverage) VALUES (?, ?, 'complete')",
+                (series_id, now.isoformat()),
+            )
+            conn.executemany(
+                """INSERT INTO calendar_episodes(series_id, season, episode, title, release_at)
+                   VALUES (?, 3, ?, ?, ?)""",
+                [
+                    (series_id, episode, f"Episode {episode}", (now - timedelta(days=1)).isoformat())
+                    for episode in range(1, 13)
+                ] + [
+                    (series_id, 13, "Episode 13", (now + timedelta(days=14)).isoformat()),
+                    (series_id, 14, "Episode 14", (now + timedelta(days=21)).isoformat()),
+                ],
+            )
+        upsert_files("season", season_id, [{
+            "rel_path": f"One.Punch.Man.S03E{episode:02d}.mkv",
+            "episode": episode,
+            "size": 100,
+            "mtime_ns": episode,
+            "is_part": False,
+        } for episode in range(1, 13)])
+
+        response = client.get("/api/library")
+
+    season = next(item for item in response.json()["entries"] if item["id"] == season_id)
+    assert season["episode_numbers"] == list(range(1, 15))
+    assert season["upcoming_episodes"] == [13, 14]
+    assert season["total"] == 12
+    assert season["downloaded"] == 12
+    assert season["missing_episodes"] == []
     close_connection()
 
 

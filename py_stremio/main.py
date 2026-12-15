@@ -7,7 +7,7 @@ from contextlib import nullcontext
 
 from .app import AppService
 
-__all__ = ["run", "run_cron", "update_config_imdb_ids", "run_migrate"]
+__all__ = ["run", "run_cron", "run_api", "update_config_imdb_ids", "run_migrate"]
 
 
 CRON_DOWNLOAD_THREADS = 5
@@ -28,34 +28,39 @@ def _apply_cli_env_overrides() -> dict[str, str]:
     Underscored ``--root_folder`` is accepted as an alias because it
     matches the env-var name.
 
-    Returns a dict of ``{key: value}`` so the caller can echo what
-    was applied (useful for the banner).
+    Returns the ``{key: value}`` overrides so the caller can reapply them
+    after saved UI preferences are loaded.
     """
     if not sys.argv:
         return {}
     overrides: dict[str, str] = {}
     args = sys.argv[1:]
+    consumed: set[int] = set()
     i = 0
     while i < len(args):
         arg = args[i]
         if arg in ("--root", "--root_folder", "--root-folder") and i + 1 < len(args):
             overrides["ROOT_FOLDER"] = args[i + 1]
+            consumed.update((i, i + 1))
             i += 2
             continue
-        if arg.startswith("--root="):
+        if arg.startswith(("--root=", "--root_folder=", "--root-folder=")):
             overrides["ROOT_FOLDER"] = arg.split("=", 1)[1]
+            consumed.add(i)
             i += 1
             continue
         if arg == "--key" and i + 1 < len(args):
             kv = args[i + 1].split("=", 1)
             if len(kv) == 2:
                 overrides[kv[0]] = kv[1]
+                consumed.update((i, i + 1))
             i += 2
             continue
         if arg.startswith("--key="):
             kv = arg.split("=", 2)[1:]
             if len(kv) == 2:
                 overrides[kv[0]] = kv[1]
+                consumed.add(i)
             i += 1
             continue
         i += 1
@@ -63,18 +68,46 @@ def _apply_cli_env_overrides() -> dict[str, str]:
     if not overrides:
         return {}
 
-    # Apply to the live Settings singleton.  We import lazily so the
-    # import order stays: dotenv-load → app_settings import → re-apply.
-    from py_stremio.components.configs.app_settings import settings
+    from py_stremio.components.configs.app_settings import Settings, settings
 
-    if "ROOT_FOLDER" in overrides:
-        settings.reapply_root(overrides["ROOT_FOLDER"])
-        os.environ["ROOT_FOLDER"] = overrides["ROOT_FOLDER"]
     for key, value in overrides.items():
-        if key == "ROOT_FOLDER":
-            continue
         os.environ[key] = value
+
+    _refresh_live_settings(overrides)
+    sys.argv = [sys.argv[0], *(arg for index, arg in enumerate(args) if index not in consumed)]
+
     return overrides
+
+
+def _refresh_live_settings(overrides: dict[str, str]) -> None:
+    """Apply the already-exported override values to the Settings singleton."""
+    from py_stremio.components.configs.app_settings import Settings, settings
+
+    # AppService imports Settings before the CLI flags are parsed, so merely
+    # updating the environment leaves the affected singleton fields stale.
+    refreshed_settings = Settings()
+    setting_aliases = {
+        "ROOT_DOWNLOAD_FOLDER": "ROOT_FOLDER",
+        "SMTP_USERNAME": "SMTP_USER",
+        "EMAIL_FROM": "SMTP_FROM",
+        "EMAIL_TO": "SMTP_TO",
+    }
+    for key in overrides:
+        setting_name = setting_aliases.get(key, key)
+        if setting_name == "ROOT_FOLDER":
+            settings.reapply_root(overrides[key])
+        elif hasattr(refreshed_settings, setting_name):
+            setattr(settings, setting_name, getattr(refreshed_settings, setting_name))
+
+
+def _safe_override_summary(overrides: dict[str, str]) -> dict[str, str]:
+    from py_stremio.components.errors import redact_url
+
+    return {
+        key: "<redacted>" if any(secret in key.upper() for secret in ("KEY", "TOKEN", "PASSWORD", "SECRET"))
+        else redact_url(value) if "URL" in key.upper() else value
+        for key, value in overrides.items()
+    }
 
 
 def _job_name_from_argv() -> str | None:
@@ -85,18 +118,15 @@ def _job_name_from_argv() -> str | None:
     scheduled one.  Flags without a matching job (e.g. ``--run``,
     ``--library``, the interactive menu) are not job-wrapped.
     """
-    flag_map = {
-        "--configs": "configs",
-        "--download": "download",
-        "--download-all": "download",
-        "--validate-addons": "validate-addons",
-        "--validate": "validate-addons",
-        "--discover-addons": "discover-addons",
-        "--discover": "discover-addons",
-    }
-    for arg in sys.argv[1:]:
-        if arg in flag_map:
-            return flag_map[arg]
+    args = set(sys.argv[1:])
+    for flags, job in (
+        (("--configs",), "configs"),
+        (("--download", "--download-all"), "download"),
+        (("--validate-addons", "--validate"), "validate-addons"),
+        (("--discover-addons", "--discover", "--find-addons"), "discover-addons"),
+    ):
+        if args.intersection(flags):
+            return job
     return None
 
 
@@ -111,6 +141,7 @@ def _job_log_context():
 
 
 def run() -> None:
+    overrides = _apply_cli_env_overrides()
     if "--show-config" in sys.argv:
         _print_resolved_config()
         return
@@ -121,9 +152,10 @@ def run() -> None:
         run_export_json()
         return
     _apply_retry_failed_flag()
-    overrides = _apply_cli_env_overrides()
     with _job_log_context():
-        AppService().run(cli_overrides=overrides)
+        app = AppService()
+        _refresh_live_settings(overrides)
+        app.run(cli_overrides=_safe_override_summary(overrides))
 
 
 def _cron_speed_percent() -> int:
@@ -138,7 +170,9 @@ def _cron_speed_percent() -> int:
     raw = os.environ.get("INTERNET_SPEED_LIMIT")
     if raw is not None:
         try:
-            return int(raw)
+            speed_percent = int(raw)
+            if 1 <= speed_percent <= 100:
+                return speed_percent
         except ValueError:
             pass
     return CRON_SPEED_PERCENT
@@ -146,17 +180,19 @@ def _cron_speed_percent() -> int:
 
 def run_cron() -> None:
     """Cron-friendly entry point using the same AppService path as py-stremio."""
+    overrides = _apply_cli_env_overrides()
     if "--show-config" in sys.argv:
         _print_resolved_config()
         return
     _apply_retry_failed_flag()
-    overrides = _apply_cli_env_overrides()
     with _job_log_context():
-        AppService().run(
+        app = AppService()
+        _refresh_live_settings(overrides)
+        app.run(
             interactive=False,
             default_max_workers=CRON_DOWNLOAD_THREADS,
             default_speed_percent=_cron_speed_percent(),
-            cli_overrides=overrides,
+            cli_overrides=_safe_override_summary(overrides),
         )
 
 
@@ -209,6 +245,7 @@ def _print_resolved_config() -> None:
         SETTINGS_DOTENV_PATH,
         settings,
     )
+    from py_stremio.components.errors import redact_url
     from pathlib import Path as _Path
 
     print("py-stremio resolved configuration")
@@ -220,8 +257,12 @@ def _print_resolved_config() -> None:
     explicit = os.environ.get("PY_STREMIO_ENV") or "(unset)"
     print(f"    1. $PY_STREMIO_ENV       = {explicit}")
     print(f"    2. cwd/.env             = {_Path.cwd() / '.env'}")
-    print(f"    3. project root/.env    = {settings.ROOT_FOLDER.parent.parent / '.env' if False else '<resolved at import>'}")
-    print(f"    4. $HOME/.env           = {_Path.home() / '.env'}")
+    project_root = _Path(__file__).resolve().parent
+    while project_root != project_root.parent and not (project_root / "pyproject.toml").is_file():
+        project_root = project_root.parent
+    print(f"    3. project root/.env    = {project_root / '.env'}")
+    print(f"    4. settings module/.env = {_Path(__file__).resolve().parent / 'components' / 'configs' / '.env'}")
+    print(f"    5. $HOME/.env           = {_Path.home() / '.env'}")
     print()
     print("  Resolved values:")
     print(f"    ROOT_FOLDER          = {settings.ROOT_FOLDER}")
@@ -229,9 +270,9 @@ def _print_resolved_config() -> None:
     print(f"    MOVIES_FOLDER        = {settings.MOVIES_FOLDER}")
     print(f"    REAL_DEBRID_API_KEY  = {'<set>' if settings.REAL_DEBRID_API_KEY else '<unset>'}")
     print(f"    PREMIUMIZE_API_KEY   = {'<set>' if settings.PREMIUMIZE_API_KEY else '<unset>'}")
-    print(f"    ALLDEBRID_API_KEY  = {'<set>' if settings.ALLDEBRID_API_KEY else '<unset}'}")
-    print(f"    STREMIO_ADDON_URL    = {settings.STREMIO_ADDON_URL or '<unset>'}")
-    print(f"    STREMIO_ADDON_URL_BASE = {settings.STREMIO_ADDON_URL_BASE}")
+    print(f"    ALLDEBRID_API_KEY     = {'<set>' if settings.ALLDEBRID_API_KEY else '<unset>'}")
+    print(f"    STREMIO_ADDON_URL    = {redact_url(settings.STREMIO_ADDON_URL) or '<unset>'}")
+    print(f"    STREMIO_ADDON_URL_BASE = {redact_url(settings.STREMIO_ADDON_URL_BASE)}")
     print(f"    DOWNLOAD_THREADS     = {settings.DOWNLOAD_THREADS}")
     print(f"    INTERNET_SPEED_LIMIT = {settings.INTERNET_SPEED_LIMIT}")
     print(f"    INTERNET_MAX_SPEED_MBPS = {settings.INTERNET_MAX_SPEED_MBPS}")

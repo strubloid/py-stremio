@@ -242,6 +242,80 @@ def test_metadata_refresh_preserves_user_added_episode_in_tba_shrink(tmp_path, m
     assert sorted(config["available_episodes"]) == [1, 2, 3, 4, 5, 6]
 
 
+def test_metadata_refresh_removes_future_and_undated_placeholder_episodes(tmp_path, monkeypatch):
+    from py_stremio.components.configs.config_file import DownloadConfig, save_config
+    from py_stremio.services.metadata import MetadataService
+
+    season_folder = tmp_path / "series" / "One Punch Man" / "s03"
+    season_folder.mkdir(parents=True)
+    (tmp_path / "movies").mkdir()
+    save_config(
+        season_folder / "download-config.json",
+        DownloadConfig(
+            type="series",
+            title="One Punch Man",
+            imdb_id="tt4508902",
+            season=3,
+            episode_count=15,
+            available_episodes=list(range(1, 16)),
+            current_episode_download=15,
+        ),
+    )
+    test_settings = SimpleNamespace(
+        ROOT_FOLDER=tmp_path,
+        SERIES_FOLDER=tmp_path / "series",
+        MOVIES_FOLDER=tmp_path / "movies",
+        **BASE_SETTINGS,
+    )
+    monkeypatch.setattr("py_stremio.components.configs.app_settings.settings", test_settings)
+    monkeypatch.setattr("py_stremio.components.library.library_scanner.settings", test_settings)
+    monkeypatch.setattr("py_stremio.services.metadata.settings", test_settings)
+    monkeypatch.setattr("py_stremio.services.metadata.get_series_metadata", lambda *_args: {
+        "imdb_id": "tt4508902",
+        "title": "One Punch Man",
+        "episode_count": 12,
+        "available_episodes": list(range(1, 13)),
+        "upcoming_episodes": [13, 14],
+        "unavailable_episodes": [15],
+        "season_exists": True,
+    })
+
+    MetadataService().run(folders=[ScannedFolder(season_folder, FolderType.SERIES, season_folder.parent, season_number=3)], quiet=True)
+
+    with open(season_folder / "download-config.json") as f:
+        config = json.load(f)
+    assert config["episode_count"] == 15
+    assert config["available_episodes"] == list(range(1, 13))
+
+
+def test_metadata_refresh_checks_only_latest_series_season_and_all_movies(tmp_path, monkeypatch):
+    from py_stremio.services.metadata import MetadataService
+
+    series_path = tmp_path / "series" / "Example Show"
+    folders = [
+        ScannedFolder(series_path / "s01", FolderType.SERIES, series_path, season_number=1),
+        ScannedFolder(series_path / "s02", FolderType.SERIES, series_path, season_number=2),
+        ScannedFolder(tmp_path / "movies" / "Example Film", FolderType.MOVIES, tmp_path / "movies"),
+    ]
+    checked = []
+
+    def update_series(folder, quiet, use_cache=False, cache_hours=None):
+        checked.append(("series", folder.season_number))
+        return False, None
+
+    def update_movie(folder, use_cache=False, cache_hours=None):
+        checked.append(("movie", folder.path.name))
+        return False
+
+    service = MetadataService()
+    monkeypatch.setattr(service, "_update_folder_metadata", update_series)
+    monkeypatch.setattr(service, "_update_movie_metadata", update_movie)
+
+    service.run(folders=folders, quiet=True)
+
+    assert checked == [("series", 2), ("movie", "Example Film")]
+
+
 def test_full_run_metadata_uses_fresh_cache_without_network_lookup(tmp_path, monkeypatch):
     from datetime import datetime, timezone
 
@@ -793,7 +867,6 @@ def test_download_service_catalog_sync_only_receives_successfully_downloaded_fol
     monkeypatch.setattr("py_stremio.services.library_catalog.sync_catalog_from_folders", lambda folders, **kwargs: synced.extend(folders))
 
     service = DownloadService()
-    service.scanner.scan = lambda **kwargs: folders
     service.run(folders, terminal_output=False)
 
     assert [folder.path for folder in synced] == [selected]
@@ -832,7 +905,6 @@ def test_stopping_download_skips_catalog_sync(tmp_path, monkeypatch):
 
     try:
         service = DownloadService()
-        service.scanner.scan = lambda **kwargs: [folder]
         service.run([folder], terminal_output=False)
         assert synced == []
     finally:
@@ -855,3 +927,11 @@ def test_cron_speed_percent_falls_back_to_preset(monkeypatch):
 
     monkeypatch.delenv("INTERNET_SPEED_LIMIT", raising=False)
     assert main._cron_speed_percent() == main.CRON_SPEED_PERCENT
+
+
+def test_cron_speed_percent_rejects_values_outside_supported_range(monkeypatch):
+    from py_stremio import main
+
+    for value in ("0", "101", "not-a-number"):
+        monkeypatch.setenv("INTERNET_SPEED_LIMIT", value)
+        assert main._cron_speed_percent() == main.CRON_SPEED_PERCENT

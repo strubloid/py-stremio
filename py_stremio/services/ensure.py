@@ -9,7 +9,7 @@ from py_stremio.components.configs.app_settings import settings
 from py_stremio.components.library.library_scanner import FolderType, ScannedFolder
 from py_stremio.components.library.media_file import iter_video_files, scan_episode_files
 from py_stremio.components.stremio.stremio_metadata import get_current_year_series_seasons
-from py_stremio.services.metadata import MetadataService
+from py_stremio.services.metadata import MetadataService, _latest_series_seasons
 from py_stremio.storage.catalog import (
     get_stale_movies,
     get_stale_seasons,
@@ -32,6 +32,11 @@ class EnsureFreshService:
         self._sync_changed_inventory(root)
         folders = self._catalog_folders(root)
         by_rel_path = {str(folder.path.relative_to(root)): folder for folder in folders}
+        latest_series_paths = {
+            folder.path
+            for folder in _latest_series_seasons(folders)
+            if folder.folder_type == FolderType.SERIES
+        }
         stale_folders = []
         stale_season_rows = {row["id"]: row for row in get_stale_seasons()}
         for row in fetchall("SELECT * FROM seasons WHERE poster_url IS NULL"):
@@ -42,7 +47,7 @@ class EnsureFreshService:
 
         for kind, row in [("season", item) for item in stale_season_rows.values()]:
             folder = by_rel_path.get(row["rel_path"])
-            if folder:
+            if folder and folder.path in latest_series_paths:
                 stale_folders.append((kind, row["id"], folder))
         for row in stale_movie_rows.values():
             folder = by_rel_path.get(row["rel_path"])
@@ -65,11 +70,12 @@ class EnsureFreshService:
         for folder in new_folders:
             rel_path = str(folder.path.relative_to(root))
             by_rel_path[rel_path] = folder
-        if new_folders:
-            self.metadata.run(folders=new_folders, quiet=quiet, use_cache=False)
+        metadata_new_folders = _latest_series_seasons(new_folders)
+        if metadata_new_folders:
+            self.metadata.run(folders=metadata_new_folders, quiet=quiet, use_cache=False)
             due_at = (datetime.now(timezone.utc) + timedelta(hours=settings.CONFIGS_CACHE_HOURS)).isoformat()
             with transaction() as conn:
-                for folder in new_folders:
+                for folder in metadata_new_folders:
                     conn.execute(
                         "UPDATE seasons SET metadata_due_at = ? WHERE rel_path = ?",
                         (due_at, str(folder.path.relative_to(root))),

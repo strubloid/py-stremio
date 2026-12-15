@@ -168,6 +168,52 @@ def test_quick_download_can_be_limited_to_one_library_item(tmp_path, monkeypatch
         close_connection()
 
 
+def test_library_source_and_download_requests_reject_future_calendar_episode(tmp_path, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+
+    from py_stremio.api import main as api
+    from py_stremio.storage.catalog import get_or_create_season, get_or_create_series
+    from py_stremio.storage.db import init_db, transaction
+
+    monkeypatch.setenv("PY_STREMIO_DB", str(tmp_path / "future-episode-api.sqlite"))
+    monkeypatch.setenv("PY_STREMIO_API_TOKEN", "")
+    monkeypatch.setattr(api, "_active_jobs", {})
+    close_connection()
+    init_db()
+    series_id = get_or_create_series("One Punch Man", "series/One Punch Man", "tt4508902")
+    season_id = get_or_create_season(series_id, 3, "series/One Punch Man/s03", {
+        "enabled": True,
+        "episode_count": 13,
+        "available_episodes": list(range(1, 14)),
+    })
+    release_at = (datetime.now(timezone.utc) + timedelta(days=30)).isoformat()
+    with transaction() as conn:
+        conn.execute(
+            """INSERT INTO calendar_episodes(series_id, season, episode, title, release_at)
+               VALUES (?, 3, 13, 'Episode 13', ?)""",
+            (series_id, release_at),
+        )
+
+    try:
+        with TestClient(app) as client:
+            source_response = client.get(f"/api/library/season/{season_id}/sources/stream?episode=13")
+            download_response = client.post(f"/api/library/season/{season_id}/download", json={"episode": 13})
+            unlisted_source_response = client.get(f"/api/library/season/{season_id}/sources/stream?episode=15")
+            unlisted_download_response = client.post(f"/api/library/season/{season_id}/download", json={"episode": 15})
+
+        assert source_response.status_code == 409
+        assert download_response.status_code == 409
+        assert "not been released" in source_response.json()["detail"]
+        assert "not been released" in download_response.json()["detail"]
+        assert unlisted_source_response.status_code == 409
+        assert unlisted_download_response.status_code == 409
+        assert "not in the current release schedule" in unlisted_source_response.json()["detail"]
+        assert "not in the current release schedule" in unlisted_download_response.json()["detail"]
+        assert api.jobs()["active"] == []
+    finally:
+        close_connection()
+
+
 def test_download_all_reports_unavailable_media_root_before_queueing(tmp_path, monkeypatch):
     from py_stremio.api import main as api
     from py_stremio.components.configs.app_settings import settings

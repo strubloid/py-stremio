@@ -170,6 +170,47 @@ def _save_verified_server_urls(config, config_path: Path, urls: list[str] | None
     return servers
 
 
+def _upcoming_calendar_episodes(
+    folder_path: Path,
+    season: int,
+    episode_count: int | None = None,
+) -> set[int]:
+    """Return episodes outside the complete calendar's current download window."""
+    from py_stremio.storage.db import fetchall, fetchone, get_db_path, init_db
+
+    database = get_db_path()
+    if not database.is_file():
+        return set()
+    root_folder = getattr(settings, "ROOT_FOLDER", None)
+    if root_folder is None:
+        return set()
+    try:
+        series_path = folder_path.parent.relative_to(root_folder).as_posix()
+    except ValueError:
+        return set()
+
+    cutoff = datetime.now(timezone.utc) - timedelta(
+        hours=max(0.0, float(getattr(settings, "CALENDAR_RELEASE_GRACE_HOURS", 0)))
+    )
+    init_db()
+    series = fetchone("SELECT id FROM series WHERE rel_path=?", (series_path,))
+    if series is None:
+        return set()
+    rows = fetchall(
+        "SELECT episode, release_at FROM calendar_episodes WHERE series_id=? AND season=?",
+        (series["id"], season),
+    )
+    blocked = {
+        int(row["episode"])
+        for row in rows
+        if row["release_at"] > cutoff.isoformat()
+    }
+    if rows and episode_count is not None:
+        scheduled = {int(row["episode"]) for row in rows}
+        blocked.update(set(range(1, max(0, episode_count) + 1)) - scheduled)
+    return blocked
+
+
 def setup_season_folder(
     folder_path: Path,
     bandwidth_limiter=None,
@@ -195,6 +236,10 @@ def setup_season_folder(
     title = config.title
 
     season = config.season if config.season is not None else 1
+    upcoming_episodes = _upcoming_calendar_episodes(folder_path, season, config.episode_count)
+    if force_episode is not None and force_episode in upcoming_episodes:
+        print(f"    skipped (S{season:02d}E{force_episode:02d} is not released yet)")
+        return None
     if config.episode_count is None and force_episode is None:
         return None
     # ── Experimental addons ──────────────────────────────────────────
@@ -1218,6 +1263,7 @@ def _priority_episodes_from_state(
 def _missing_episodes(folder_path: Path, config, state, season: int, existing_episodes: set[int]) -> list[int]:
     final_episode = config.episode_count or 20
     start_episode = max(1, config.current_episode_download or 1)
+    upcoming_episodes = _upcoming_calendar_episodes(folder_path, season, config.episode_count)
     # When current_episode_download has been advanced past the season's
     # final episode, all episodes were already attempted.  Reset to 1 so
     # the scan can still detect files that were deleted from disk since
@@ -1258,6 +1304,8 @@ def _missing_episodes(folder_path: Path, config, state, season: int, existing_ep
     # state says downloaded but file is gone → re-add to missing.
     # A genuine miss (neither state nor file) also gets picked up.
     for episode in range(1, start_episode):
+        if episode in upcoming_episodes:
+            continue
         generated_filename = _generated_episode_filename(folder_path, config, season, episode)
         if state.is_downloaded(generated_filename):
             final_path = folder_path / generated_filename
@@ -1278,9 +1326,10 @@ def _missing_episodes(folder_path: Path, config, state, season: int, existing_ep
             int(episode)
             for episode in config.available_episodes
             if int(episode) >= start_episode and int(episode) <= final_episode
+            and int(episode) not in upcoming_episodes
         ]
     else:
-        candidates = list(range(start_episode, final_episode + 1))
+        candidates = [episode for episode in range(start_episode, final_episode + 1) if episode not in upcoming_episodes]
     for episode in candidates:
         generated_filename = _generated_episode_filename(folder_path, config, season, episode)
         legacy_key = f"episode_{episode}.mkv"
