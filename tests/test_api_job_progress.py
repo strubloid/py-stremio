@@ -168,6 +168,36 @@ def test_quick_download_can_be_limited_to_one_library_item(tmp_path, monkeypatch
         close_connection()
 
 
+def test_download_all_reports_unavailable_media_root_before_queueing(tmp_path, monkeypatch):
+    from py_stremio.api import main as api
+    from py_stremio.components.configs.app_settings import settings
+    from py_stremio.storage.catalog import get_or_create_season, get_or_create_series
+    from py_stremio.storage.db import close_connection
+
+    monkeypatch.setenv("PY_STREMIO_DB", str(tmp_path / "unavailable-root.sqlite"))
+    monkeypatch.setenv("PY_STREMIO_API_TOKEN", "")
+    monkeypatch.setattr("py_stremio.storage.compat._storage_backend", "sqlite")
+    monkeypatch.setattr(api, "_active_jobs", {})
+    monkeypatch.setattr(settings, "ROOT_FOLDER", tmp_path / "unmounted-drive")
+    close_connection()
+
+    try:
+        with TestClient(app) as client:
+            series_id = get_or_create_series("Example Show", "series/Example Show")
+            get_or_create_season(series_id, 1, "series/Example Show/s01", {
+                "episode_count": 2,
+                "available_episodes": [1, 2],
+            })
+
+            response = client.post("/api/jobs/download-quick")
+
+        assert response.status_code == 409
+        assert "Reconnect or remount the media drive" in response.json()["detail"]
+        assert api.jobs()["active"] == []
+    finally:
+        close_connection()
+
+
 def test_stop_download_endpoint_requests_cooperative_cancellation(tmp_path, monkeypatch):
     from py_stremio.api import main as api
     from py_stremio.utils.cancellation import clear_shutdown, shutdown_requested

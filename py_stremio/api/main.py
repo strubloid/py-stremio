@@ -213,6 +213,13 @@ def _schedule_artwork_refresh() -> None:
     threading.Thread(target=_refresh_missing_artwork, name="py-stremio-artwork", daemon=True).start()
 
 
+def _is_directory_available(path: Path) -> bool:
+    try:
+        return path.is_dir()
+    except OSError:
+        return False
+
+
 @app.get("/api/library")
 def library(authorization: str | None = Header(default=None)) -> dict:
     _authorize(authorization)
@@ -286,11 +293,12 @@ def library(authorization: str | None = Header(default=None)) -> dict:
         upcoming = sorted(upcoming_by_season.get((row["series_id"], row["season"]), set()))
         released = seasons_by_series.get(row["series_id"], {}).get(row["season"], set())
         known_episodes = configured_episodes | released | set(upcoming)
-        download_candidates = configured_episodes | released
+        download_candidates = (configured_episodes | released) - set(upcoming)
         episode_total = len(download_candidates)
         downloaded_count = downloaded_by_owner.get(("season", row["id"]), 0)
         downloaded_episode_set = set(downloaded_episodes.get(row["id"], []))
-        missing = len(download_candidates - downloaded_episode_set)
+        missing_episodes = sorted(download_candidates - downloaded_episode_set)
+        missing = len(missing_episodes)
         missing_total += missing
         entries.append({
             "kind": "season", "id": row["id"], "title": row["series_title"],
@@ -300,8 +308,9 @@ def library(authorization: str | None = Header(default=None)) -> dict:
             "background_url": f"/api/artwork/series/{row['series_id']}?variant=background&v={_ARTWORK_URL_VERSION}" if row["background_url"] else None,
             "downloaded": downloaded_count, "total": episode_total,
             "missing": missing, "enabled": bool(row["enabled"]),
+            "missing_episodes": missing_episodes,
             "season_watched": bool(row["watched"]),
-            "folder_exists": (settings.ROOT_FOLDER / row["rel_path"]).is_dir(),
+            "folder_exists": _is_directory_available(settings.ROOT_FOLDER / row["rel_path"]),
             "episode_numbers": sorted(known_episodes),
             "catalog_total": len(known_episodes),
             "upcoming_episodes": upcoming,
@@ -2068,6 +2077,22 @@ def start_job(
     _authorize(authorization)
     if name not in _ALLOWED_JOBS:
         raise HTTPException(status_code=404, detail="Unknown job")
+    if name == "download-quick":
+        from py_stremio.storage.db import fetchone, get_db_path, init_db
+
+        if get_db_path().is_file():
+            init_db()
+            tracked_items = fetchone(
+                "SELECT (SELECT COUNT(*) FROM seasons) + (SELECT COUNT(*) FROM movies) AS count"
+            )
+            if tracked_items and tracked_items["count"] and not _is_directory_available(settings.ROOT_FOLDER):
+                raise HTTPException(
+                    status_code=409,
+                    detail=(
+                        f"Media root is unavailable: {settings.ROOT_FOLDER}. "
+                        "Reconnect or remount the media drive before downloading."
+                    ),
+                )
     with _job_lock:
         redownload_active = any(key.startswith("redownload:") for key in _active_jobs)
         download_active = any(key in _active_jobs for key in ("download", "download-quick"))

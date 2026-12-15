@@ -10,6 +10,7 @@ export type LibraryEntry = {
   downloaded: number
   total: number
   missing: number
+  missing_episodes?: number[]
   enabled: boolean
   episode_numbers?: number[]
   catalog_total?: number

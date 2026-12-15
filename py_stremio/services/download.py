@@ -101,10 +101,25 @@ class DownloadService:
         """Download missing items for folders and return a report."""
         if clear_shutdown_flag:
             clear_shutdown()
+        from py_stremio.storage.db import fetchall, get_db_path, init_db
+
         if folders is None:
+            if get_db_path().is_file():
+                init_db()
+                tracked_items = fetchall(
+                    "SELECT (SELECT COUNT(*) FROM seasons) + (SELECT COUNT(*) FROM movies) AS count"
+                )
+                try:
+                    root_available = self.scanner.root.is_dir()
+                except OSError:
+                    root_available = False
+                if tracked_items and tracked_items[0]["count"] and not root_available:
+                    raise RuntimeError(
+                        f"Media root is unavailable: {self.scanner.root}. "
+                        "Reconnect or remount the media drive before downloading."
+                    )
             self.scanner.ensure_folders()
             folders = self.scanner.scan()
-        from py_stremio.storage.db import fetchall, get_db_path, init_db
 
         if get_db_path().is_file():
             init_db()

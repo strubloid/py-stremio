@@ -168,6 +168,51 @@ def test_library_counts_aired_calendar_episodes_missing_from_config_metadata(tmp
     close_connection()
 
 
+def test_library_returns_when_media_root_is_unavailable(tmp_path, monkeypatch):
+    from py_stremio.api import main as api
+
+    def unavailable_directory(_path):
+        raise OSError("drive unavailable")
+
+    monkeypatch.setattr(api.Path, "is_dir", unavailable_directory)
+    assert api._is_directory_available(tmp_path / "series") is False
+
+
+def test_library_does_not_count_configured_upcoming_episode_as_missing(tmp_path, monkeypatch):
+    monkeypatch.setenv("PY_STREMIO_DB", str(tmp_path / "upcoming-library.sqlite"))
+    monkeypatch.setattr("py_stremio.storage.compat._storage_backend", "sqlite")
+    monkeypatch.setattr("py_stremio.api.main._schedule_artwork_refresh", lambda: None)
+    close_connection()
+
+    with TestClient(app) as client:
+        series_id = get_or_create_series("Shark Tank", "series/Shark Tank")
+        season_id = get_or_create_season(series_id, 18, "series/Shark Tank/s18", {
+            "episode_count": 8,
+            "available_episodes": list(range(1, 9)),
+        })
+        upsert_files("season", season_id, [{
+            "rel_path": f"Shark.Tank.S18E{episode:02d}.mkv",
+            "episode": episode,
+            "is_part": False,
+        } for episode in range(1, 8)])
+        with transaction() as conn:
+            conn.execute(
+                """INSERT INTO calendar_episodes
+                   (series_id, season, episode, title, release_at)
+                   VALUES (?, 18, 8, 'Upcoming episode', ?)""",
+                (series_id, "2030-12-07T00:00:00+00:00"),
+            )
+
+        response = client.get("/api/library")
+
+    season = next(item for item in response.json()["entries"] if item["id"] == season_id)
+    assert season["total"] == 7
+    assert season["missing"] == 0
+    assert season["missing_episodes"] == []
+    assert season["upcoming_episodes"] == [8]
+    close_connection()
+
+
 def test_season_episode_endpoint_refreshes_stale_calendar_before_returning_upcoming(tmp_path, monkeypatch):
     monkeypatch.setenv("PY_STREMIO_DB", str(tmp_path / "stale-calendar.sqlite"))
     monkeypatch.setenv("PY_STREMIO_API_TOKEN", "test-token")
