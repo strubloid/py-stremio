@@ -801,6 +801,7 @@
 .operation-row { display: flex; min-height: 48px; align-items: center; gap: 10px; border-top: 1px solid rgb(255 255 255 / 8%); color: #dedee1; font-size: .75rem; }
 .operation-row > span:nth-child(2) { display: grid; flex: 1; min-width: 0; gap: 3px; overflow: hidden; text-overflow: ellipsis; }
 .operation-row small { color: #8b8c94; font-size: .65rem; }
+.operation-row .operation-error { color: #ff9aa6; line-height: 1.4; overflow-wrap: anywhere; white-space: normal; }
 .operation-addon { white-space: nowrap; }
 .live-event { display: flex; align-items: baseline; gap: 9px; margin: 0; padding: 10px 0; border-top: 1px solid rgb(255 255 255 / 8%); color: #c5c6cb; font-size: .73rem; }
 .activity-marker { display: inline-block; width: 6px; height: 6px; flex: 0 0 6px; border-radius: 50%; background: #b94651; }

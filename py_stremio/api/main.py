@@ -1703,20 +1703,7 @@ def _run_job(name: str, library_item: dict | None = None) -> None:
                 folders,
                 progress_callback=lambda message: _publish_job_output(name, message),
             )
-            calendar_result = service.run_calendar_downloads(
-                quiet=True,
-                force_refresh=False,
-                progress_callback=lambda event: _publish_job_output(
-                    name,
-                    f"S{event['season']:02d}E{event['episode']:02d}: {event['type'].removeprefix('calendar_episode_')}",
-                    item=event,
-                ),
-            )
-            _publish_job_output(
-                name,
-                f"Library update complete ({updated} metadata record(s) updated; "
-                f"{calendar_result['completed']} calendar episode(s) downloaded)",
-            )
+            _publish_job_output(name, f"Library update complete ({updated} metadata record(s) updated)")
         elif name == "download":
             _publish_job_output(name, "Refreshing release schedules and checking overdue episodes")
             result = service.run_calendar_downloads(
