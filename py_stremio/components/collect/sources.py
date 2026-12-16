@@ -6,6 +6,7 @@ import ssl
 import time
 import urllib.error
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from collections.abc import Generator
 from dataclasses import dataclass, field
 from urllib.parse import urlparse
@@ -126,21 +127,51 @@ def scrape_github_issues() -> set[str]:
 # ── 2. stremio-addons.net catalog ────────────────────────────────────────
 
 def scrape_stremio_addons_net() -> set[str]:
-    """Scrape addon URLs from stremio-addons.net."""
+    """Scrape manifest URLs from the current stremio-addons.net directory."""
+    base_url = "https://stremio-addons.net"
+    page_url = f"{base_url}/addons?sort=popular&page={{page}}"
+    status, first_page = _fetch(page_url.format(page=1), timeout=10)
+    if status != 200 or not first_page:
+        return set()
+
+    first_text = first_page.decode("utf-8", errors="replace")
+    item_count = re.search(r'"numberOfItems"\s*:\s*(\d+)', first_text)
+    page_count = (int(item_count.group(1)) + 9) // 10 if item_count else 1
+    page_numbers = range(2, min(page_count, 100) + 1)
+
+    def fetch_page(page: int) -> tuple[int | None, bytes | None]:
+        return _fetch(page_url.format(page=page), timeout=10)
+
+    pages: list[bytes] = [first_page]
+    with ThreadPoolExecutor(max_workers=12) as executor:
+        pages.extend(
+            data
+            for status, data in executor.map(fetch_page, page_numbers)
+            if status == 200 and data
+        )
+
+    profile_paths: set[str] = set()
+    for page in pages:
+        text = page.decode("utf-8", errors="replace")
+        profile_paths.update(
+            path
+            for path in re.findall(r'href="(/addons/[^?"#]+)', text)
+            if path != "/addons/stremio-addons.net"
+        )
+
+    def fetch_profile(path: str) -> tuple[int | None, bytes | None]:
+        return _fetch(f"{base_url}{path}", timeout=10)
+
     urls: set[str] = set()
-    for page in range(1, 6):
-        catalog_url = f"https://stremio-addons.net/api/addons?page={page}&limit=100"
-        status, data = _fetch(catalog_url, timeout=8)
-        if status != 200 or not data:
-            continue
-        try:
-            entries = json.loads(data.decode())
-            for entry in entries:
-                transport_url = entry.get("transportUrl", "") or entry.get("url", "")
-                if transport_url and transport_url.startswith("http"):
-                    urls.add(transport_url.rstrip("/"))
-        except (json.JSONDecodeError, TypeError):
-            pass
+    with ThreadPoolExecutor(max_workers=20) as executor:
+        for status, data in executor.map(fetch_profile, profile_paths):
+            if status != 200 or not data:
+                continue
+            text = data.decode("utf-8", errors="replace")
+            urls.update(
+                url.rstrip("/")
+                for url in re.findall(r'manifestUrl.{0,10}(https?://[^"\\\s]+)', text)
+            )
     return urls
 
 

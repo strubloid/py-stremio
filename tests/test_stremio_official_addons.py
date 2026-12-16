@@ -17,6 +17,18 @@ def test_stremio_import_loader_preserves_percent_encoded_config_paths(tmp_path, 
     assert factory.load_stremio_import_urls() == ["https://addon.example/%7B%7D/manifest.json"]
 
 
+def test_stremio_inventory_uses_directory_names_for_every_listed_url():
+    from py_stremio.components.addons.factory import load_addons_from_file
+    from py_stremio.components.addons.paths import stremio_addons_path
+    from py_stremio.components.addons.stremio_directory import directory_addon_name
+
+    urls = load_addons_from_file(stremio_addons_path())
+
+    assert len(urls) == 51
+    assert all(directory_addon_name(url) for url in urls)
+    assert directory_addon_name("https://24dfd6fd4287-stremio-tmdb.baby-beamup.club/manifest.json") is None
+
+
 def test_official_catalog_matches_the_current_stremio_v2_descriptor_collection():
     addons = list_official_addons()
 
@@ -110,6 +122,29 @@ def test_disabling_official_stream_addon_removes_it_from_runtime_manager(tmp_pat
 
     assert all("watchhub.strem.io" not in _addon_url(addon) for addon in manager.addons)
     assert any("publicdomainmovies.now.sh" in _addon_url(addon) for addon in manager.addons)
+    close_connection()
+
+
+def test_stremio_imports_receive_real_debrid_configuration(tmp_path, monkeypatch):
+    from py_stremio.components.addons.factory import create_addon_manager
+    from py_stremio.storage.db import init_db
+
+    imports = tmp_path / "stremio-imports.txt"
+    imports.write_text("https://torrentio.strem.fun/manifest.json\n")
+    monkeypatch.setenv("PY_STREMIO_DB", str(tmp_path / "stremio-import-rd.sqlite"))
+    monkeypatch.setattr("py_stremio.storage.compat._storage_backend", "sqlite")
+    monkeypatch.setattr("py_stremio.components.addons.factory._register_builtin_addons", lambda _manager: None)
+    monkeypatch.setattr("py_stremio.components.addons.factory.load_addon_urls", lambda: [])
+    monkeypatch.setattr("py_stremio.components.addons.factory.load_stremio_import_urls", lambda: [
+        "https://torrentio.strem.fun/manifest.json"
+    ])
+    monkeypatch.setattr("py_stremio.components.addons.factory.settings.REAL_DEBRID_API_KEY", "test-rd-key")
+    close_connection()
+    init_db()
+
+    manager = create_addon_manager()
+
+    assert any("realdebrid=test-rd-key" in addon.get_url(addon.api_key) for addon in manager.addons)
     close_connection()
 
 

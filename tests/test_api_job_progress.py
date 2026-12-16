@@ -63,6 +63,49 @@ def test_completed_library_update_returns_progress_lines(tmp_path, monkeypatch):
         close_connection()
 
 
+def test_download_job_accepts_legacy_backend_report(tmp_path, monkeypatch):
+    from py_stremio.api import main as api
+
+    monkeypatch.setenv("PY_STREMIO_DB", str(tmp_path / "legacy-download-job.sqlite"))
+    monkeypatch.setenv("PY_STREMIO_API_TOKEN", "")
+    monkeypatch.setattr(api, "_active_jobs", {})
+    monkeypatch.setattr(api, "_completed_job_output", {})
+    close_connection()
+    report = SimpleNamespace(
+        total_downloaded=1,
+        total_failed=0,
+        skipped_folders=0,
+        folders=[{
+            "type": "series",
+            "path": "/media/series/Example Show/s01",
+            "downloaded": ["Example.Show.S01E01.mkv"],
+            "failed": [],
+            "failed_reasons": [],
+            "downloaded_count": 1,
+            "failed_count": 0,
+        }],
+    )
+
+    class AppService:
+        def run_calendar_downloads(self, **_kwargs):
+            return {"legacy_report": report}
+
+    monkeypatch.setattr("py_stremio.app.AppService", lambda: AppService())
+
+    try:
+        with TestClient(app) as client:
+            started = client.post("/api/jobs/download")
+            assert started.status_code == 202
+
+            completed = next(run for run in client.get("/api/jobs").json()["history"] if run["job"] == "download")
+            messages = [line["message"] for line in completed["output"]]
+            assert completed["status"] == "ok"
+            assert "Download report: 1 downloaded · 0 failed · 0 skipped" in messages
+            assert "✓ Downloaded: Example Show s01 · Example.Show.S01E01.mkv" in messages
+    finally:
+        close_connection()
+
+
 def test_dashboard_download_sends_progress_to_web_clients_without_terminal_ui(tmp_path, monkeypatch):
     from py_stremio.api import main as api
 

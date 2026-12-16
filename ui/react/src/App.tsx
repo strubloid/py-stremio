@@ -809,6 +809,7 @@ export function App() {
       })
       if (!response.ok) {
         const body = await response.json().catch(() => ({})) as { detail?: string }
+        if (response.status === 409) await refresh()
         throw new Error(body.detail ?? (response.status === 401
           ? 'The API token was rejected.'
           : libraryItem ? `Could not start a download for ${libraryItem.title}.` : 'Could not start this job.'))

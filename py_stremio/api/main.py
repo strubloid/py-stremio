@@ -1105,6 +1105,7 @@ def installed_addons(authorization: str | None = Header(default=None)) -> dict:
     )
     from py_stremio.components.addons.manager import _addon_url
     from py_stremio.components.addons.base import UrlAddon
+    from py_stremio.components.addons.stremio_directory import directory_addon_name
     from py_stremio.components.addons.paths import custom_addons_path, stremio_addons_path
     from py_stremio.components.stremio.stremio_url import normalize_manifest_url
     from py_stremio.storage.catalog import get_disabled_addon_urls
@@ -1157,6 +1158,7 @@ def installed_addons(authorization: str | None = Header(default=None)) -> dict:
         "manifest": item["manifest"],
     } for item in descriptors])
     for source_url, provider, provider_url, identity in imported_providers:
+        directory_name = directory_addon_name(provider_url)
         items.append({
             "instance_id": f"stremio-import:{_active_addon_id(provider_url)}",
             "url": redact_url(source_url),
@@ -1170,7 +1172,7 @@ def installed_addons(authorization: str | None = Header(default=None)) -> dict:
             "runtime_note": "Imported from your credential-free Stremio export.",
             "manifest": {
                 "id": f"stremio.import.{_active_addon_id(provider_url)}",
-                "name": provider.name,
+                "name": directory_name or provider.name,
                 "types": ["movie", "series"],
                 "resources": ["stream"],
                 "description": "Registered from the local Stremio export inventory.",
@@ -1180,12 +1182,20 @@ def installed_addons(authorization: str | None = Header(default=None)) -> dict:
     for addon in create_addon_manager().addons:
         url = _addon_url(addon)
         identity = _addon_identity_url(url)
-        if identity in by_transport or identity in official_identities or identity in imported_identities:
+        if (
+            identity in by_transport
+            or identity in official_identities
+            or identity in imported_identities
+            or normalize_manifest_url(url) in disabled_urls
+        ):
             continue
         addon_type = type(addon)
         category = "stremio" if identity in stremio_inventory_identities else (
             "local" if identity in local_inventory_identities else "builtin"
         )
+        addon_name = getattr(addon, "name", addon_type.__name__)
+        if category == "stremio":
+            addon_name = directory_addon_name(url) or addon_name
         items.append({
             "instance_id": _active_addon_id(url),
             "url": _display_addon_url(url),
@@ -1198,7 +1208,7 @@ def installed_addons(authorization: str | None = Header(default=None)) -> dict:
             "installed": True,
             "manifest": {
                 "id": f"{addon_type.__module__}.{addon_type.__name__}",
-                "name": getattr(addon, "name", addon_type.__name__),
+                "name": addon_name,
                 "types": ["movie", "series"],
                 "resources": ["stream"],
                 "description": "Registered in py-stremio's active stream provider registry.",
@@ -1715,15 +1725,18 @@ def _run_job(name: str, library_item: dict | None = None) -> None:
                     item=event,
                 ),
             )
-            _publish_job_output(
-                name,
-                "Calendar download summary: "
-                f"{result['refreshed']} series refreshed · {result['refresh_failed']} refresh failures · "
-                f"{result['evaluated']} candidates · {result['admitted']} admitted · "
-                f"{result['already_active']} already active · {result['completed']} completed · "
-                f"{result['failed']} retryable failures · {result['already_present']} already present · "
-                f"{result['needs_review']} needs review",
-            )
+            if "legacy_report" in result:
+                _publish_download_report(name, result["legacy_report"])
+            else:
+                _publish_job_output(
+                    name,
+                    "Calendar download summary: "
+                    f"{result['refreshed']} series refreshed · {result['refresh_failed']} refresh failures · "
+                    f"{result['evaluated']} candidates · {result['admitted']} admitted · "
+                    f"{result['already_active']} already active · {result['completed']} completed · "
+                    f"{result['failed']} retryable failures · {result['already_present']} already present · "
+                    f"{result['needs_review']} needs review",
+                )
         elif name == "download-quick":
             _publish_job_output(name, "Preparing the requested download")
             from py_stremio.components.reports.output_writer import suppress_all_output

@@ -334,7 +334,7 @@ def create_addon_manager() -> AddonManager:
             registered_identities.add(identity)
     for url in load_stremio_import_urls():
         addon = UrlAddon(url)
-        addon.api_key = None
+        addon.api_key = api_key
         identity = addon.get_url(None).rstrip("/").removesuffix("/manifest.json")
         if identity not in registered_identities:
             manager.register(addon)

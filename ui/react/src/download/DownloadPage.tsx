@@ -4,6 +4,8 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Progress } from '@/components/ui/progress'
+import { Pagination, PaginationContent, PaginationItem, PaginationNext, PaginationPrevious } from '@/components/ui/pagination'
+import { ScrollArea } from '@/components/ui/scroll-area'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
@@ -61,6 +63,7 @@ export function DownloadPage({ entries, events, jobOutput, running, busy, downlo
   const [activeTab, setActiveTab] = useState<'queue' | 'completed'>('queue')
   const [pageTab, setPageTab] = useState<'downloads' | 'library' | 'transfers'>('downloads')
   const [sourceDrawerOpen, setSourceDrawerOpen] = useState(false)
+  const [sourcePage, setSourcePage] = useState(0)
   const [selectedEpisode, setSelectedEpisode] = useState<number | null>(null)
   const [selectedAddon, setSelectedAddon] = useState<string | null>(null)
   const [sources, setSources] = useState<SourceGroup[]>([])
@@ -81,6 +84,10 @@ export function DownloadPage({ entries, events, jobOutput, running, busy, downlo
   const selectedSeriesId = selected?.series_id
   const visibleSources = sourceFilter === 'all' ? sources.filter((source) => source.streams.length > 0) : sources.filter((source) => source.addon_url === sourceFilter)
   const sourceCount = visibleSources.reduce((count, source) => count + source.streams.length, 0)
+  const sourcePageSize = 3
+  const sourcePageCount = Math.ceil(visibleSources.length / sourcePageSize)
+  const currentSourcePage = Math.min(sourcePage, Math.max(0, sourcePageCount - 1))
+  const pageSources = visibleSources.slice(currentSourcePage * sourcePageSize, (currentSourcePage + 1) * sourcePageSize)
   const pendingSourceCount = sources.filter((source) => source.status === 'pending').length
   const failedSourceCount = sources.filter((source) => source.status === 'error').length
   const filteredSource = sources.find((source) => source.addon_url === sourceFilter)
@@ -149,6 +156,7 @@ export function DownloadPage({ entries, events, jobOutput, running, busy, downlo
     setSourcesError(null)
     setSources([])
     setSourceFilter('all')
+    setSourcePage(0)
     try {
       await consumeSourceSearch(url, headers, signal, (event) => {
         if (event.type === 'search_started') {
@@ -228,6 +236,7 @@ export function DownloadPage({ entries, events, jobOutput, running, busy, downlo
     setSources([])
     setSourcesError(null)
     setSourceFilter('all')
+    setSourcePage(0)
     setSourceDrawerOpen(true)
   }
 
@@ -238,6 +247,7 @@ export function DownloadPage({ entries, events, jobOutput, running, busy, downlo
     setSources([])
     setSourcesError(null)
     setSourceFilter('all')
+    setSourcePage(0)
   }
 
   return <section className="download-page">
@@ -341,23 +351,32 @@ export function DownloadPage({ entries, events, jobOutput, running, busy, downlo
         </DrawerHeader>
         <aside className="download-source-drawer-body" aria-label="Available download sources">
         {selected && activeTab === 'queue' ? <>
-          {(selected.kind === 'movie' || selectedEpisode != null) && <div className="download-source-list"><div className="download-source-list-heading"><strong>Available streams</strong><div className="download-source-list-controls"><Select value={sourceFilter} onValueChange={(value) => setSourceFilter(value || 'all')}><SelectTrigger aria-label="Filter sources by provider"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="all">All</SelectItem>{sources.filter((source) => source.streams.length > 0 || source.status === 'pending').map((source) => <SelectItem key={source.addon_url} value={source.addon_url}>{source.name}{source.streams.length ? ` · ${source.streams.length}` : source.status === 'pending' ? ' · searching' : ''}</SelectItem>)}</SelectContent></Select><span>{sourceCount} streams{sourcesLoading && pendingSourceCount ? ` · ${pendingSourceCount} searching` : ''}{failedSourceCount ? ` · ${failedSourceCount} failed` : ''}</span></div></div>
-            {sourcesError && <p className="download-source-empty" role="alert">{sourcesError}</p>}
-            {!sourcesError && sourceCount === 0 && <p className="download-source-empty">{sourceEmptyMessage}</p>}
-            {visibleSources.map((source) => <section className="download-source-group" key={source.addon_url}>
-              <div className="download-source-group-heading"><strong>{source.name}</strong><Badge variant="outline">{source.streams.length} {source.streams.length === 1 ? 'stream' : 'streams'}</Badge>{source.status === 'pending' && <small>Searching…</small>}</div>
-              {source.streams.map((stream, index) => {
-                const streamDetails = [
-                  stream.seeders != null ? `${stream.seeders.toLocaleString()} seeders` : '',
-                  stream.audio_tracks.length ? `Audio: ${stream.audio_tracks.map((track) => track.language ?? track.lang ?? 'unknown').join(', ')}` : '',
-                  stream.subtitle_tracks.length ? `Subtitles: ${stream.subtitle_tracks.map((track) => track.language ?? track.lang ?? 'unknown').join(', ')}` : '',
-                ].filter(Boolean).join(' · ')
-                return <article className="download-source-stream" key={`${source.addon_url}-${index}`}>
-                  <div><strong>{stream.quality}</strong><small>{stream.title}</small>{streamDetails && <small>{streamDetails}</small>}</div>
-                  <Button variant="outline" size="icon-sm" aria-label={`Download using ${source.name}: ${stream.quality}`} title={`Download using ${source.name}`} onClick={() => { setSelectedAddon(source.addon_url); startSelectedItem(source.addon_url) }} disabled={busy || running}><ArrowDownToLine /></Button>
-                </article>
-              })}
-            </section>)}
+          {(selected.kind === 'movie' || selectedEpisode != null) && <div className="download-source-list"><div className="download-source-list-heading"><strong>Available streams</strong><div className="download-source-list-controls"><Select value={sourceFilter} onValueChange={(value) => { setSourceFilter(value || 'all'); setSourcePage(0) }}><SelectTrigger aria-label="Filter sources by provider"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="all">All</SelectItem>{sources.filter((source) => source.streams.length > 0 || source.status === 'pending').map((source) => <SelectItem key={source.addon_url} value={source.addon_url}>{source.name}{source.streams.length ? ` · ${source.streams.length}` : source.status === 'pending' ? ' · searching' : ''}</SelectItem>)}</SelectContent></Select><span>{sourceCount} streams{sourcesLoading && pendingSourceCount ? ` · ${pendingSourceCount} searching` : ''}{failedSourceCount ? ` · ${failedSourceCount} failed` : ''}</span></div></div>
+             {sourcesError && <p className="download-source-empty" role="alert">{sourcesError}</p>}
+             {!sourcesError && sourceCount === 0 && <p className="download-source-empty">{sourceEmptyMessage}</p>}
+              {sourceCount > 0 && <ScrollArea className="download-source-results" aria-label="Available source providers">
+                <div className="download-source-result-groups">{pageSources.map((source) => <section className="download-source-group" key={source.addon_url}>
+                  <div className="download-source-group-heading"><strong>{source.name}</strong><Badge variant="outline">{source.streams.length} {source.streams.length === 1 ? 'stream' : 'streams'}</Badge>{source.status === 'pending' && <small>Searching…</small>}</div>
+                  <ScrollArea className="download-source-group-streams" aria-label={`${source.name} streams`}>
+                    <div className="download-source-stream-list">{source.streams.map((stream, index) => {
+                      const streamDetails = [
+                        stream.seeders != null ? `${stream.seeders.toLocaleString()} seeders` : '',
+                        stream.audio_tracks.length ? `Audio: ${stream.audio_tracks.map((track) => track.language ?? track.lang ?? 'unknown').join(', ')}` : '',
+                        stream.subtitle_tracks.length ? `Subtitles: ${stream.subtitle_tracks.map((track) => track.language ?? track.lang ?? 'unknown').join(', ')}` : '',
+                      ].filter(Boolean).join(' · ')
+                      return <article className="download-source-stream" key={`${source.addon_url}-${index}`}>
+                        <div><strong>{stream.quality}</strong><small>{stream.title}</small>{streamDetails && <small>{streamDetails}</small>}</div>
+                        <Button variant="outline" size="icon-sm" aria-label={`Download using ${source.name}: ${stream.quality}`} title={`Download using ${source.name}`} onClick={() => { setSelectedAddon(source.addon_url); startSelectedItem(source.addon_url) }} disabled={busy || running}><ArrowDownToLine /></Button>
+                      </article>
+                    })}</div>
+                  </ScrollArea>
+                </section>)}</div>
+              </ScrollArea>}
+              {sourcePageCount > 1 && <Pagination className="download-source-pagination" aria-label="Source result pages"><PaginationContent>
+                <PaginationItem><PaginationPrevious href="#source-page-previous" text="Previous" aria-disabled={currentSourcePage === 0} className={currentSourcePage === 0 ? 'pointer-events-none opacity-50' : ''} onClick={(event) => { event.preventDefault(); setSourcePage(Math.max(0, currentSourcePage - 1)) }} /></PaginationItem>
+                <PaginationItem><span className="download-source-page-label">Page {currentSourcePage + 1} of {sourcePageCount}</span></PaginationItem>
+                <PaginationItem><PaginationNext href="#source-page-next" text="Next" aria-disabled={currentSourcePage >= sourcePageCount - 1} className={currentSourcePage >= sourcePageCount - 1 ? 'pointer-events-none opacity-50' : ''} onClick={(event) => { event.preventDefault(); setSourcePage(Math.min(sourcePageCount - 1, currentSourcePage + 1)) }} /></PaginationItem>
+              </PaginationContent></Pagination>}
           </div>}
           {selected.kind === 'season' && selectedEpisode == null && <p className="download-source-empty">No missing episode number is available. Update the library to refresh this season’s episode list.</p>}
         </> : <p className="download-source-empty">Select a missing item from the queue to find its available sources.</p>}

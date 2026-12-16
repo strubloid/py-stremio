@@ -663,8 +663,8 @@
 .download-language-summary strong { color: #e8e8eb; font-weight: 550; }
 .download-episode-select { display: grid; max-width: 320px; gap: 7px; color: #b8b9c1; font-size: .68rem; }
 .download-episode-select [data-slot="select-trigger"] { background: #1a1b20; border-color: #34353d; }
-.download-source-list { display: grid; max-height: min(40svh, 440px); gap: 9px; overflow-y: auto; overscroll-behavior-y: contain; scrollbar-color: #3d3e44 transparent; scrollbar-width: thin; }
-.download-source-list-heading { position: sticky; z-index: 2; top: 0; display: flex; align-items: center; justify-content: space-between; gap: 10px; padding-block: 3px; color: #f0f0f2; background: #121317; font-size: .8rem; }
+.download-source-list { display: flex; min-width: 0; min-height: 0; flex: 1; flex-direction: column; gap: 9px; overflow: hidden; }
+.download-source-list-heading { display: flex; flex: 0 0 auto; align-items: center; justify-content: space-between; gap: 10px; padding-block: 3px; color: #f0f0f2; background: #121317; font-size: .8rem; }
 .download-source-list-controls { display: flex; min-width: 0; align-items: center; gap: 10px; }
 .download-source-list-controls [data-slot="select-trigger"] { max-width: min(280px, 35vw); min-height: 30px; background: #1a1b20; border-color: #34353d; font-size: .68rem; }
 .download-source-list-controls > span { flex: 0 0 auto; color: #9697a0; font-size: .66rem; }
@@ -678,17 +678,24 @@
 .download-source-drawer-header [data-slot="button"] { flex: 0 0 auto; color: #c8c8ce; }
 .download-source-drawer-body { display: flex; min-width: 0; min-height: 0; flex: 1; flex-direction: column; gap: 14px; padding: 0 24px 24px; overflow: hidden; }
 .download-source-drawer-body .download-episode-select { max-width: none; flex: 0 0 auto; }
-.download-source-drawer-body .download-source-list { min-height: 0; max-height: none; flex: 1; align-content: start; overflow-y: auto; }
+.download-source-drawer-body .download-source-list { min-height: 0; max-height: none; flex: 1; }
 .download-source-drawer-body .download-source-list-heading { align-items: flex-start; flex-direction: column; }
 .download-source-drawer-body .download-source-list-controls { width: 100%; flex-wrap: wrap; justify-content: space-between; }
 .download-source-drawer-body .download-source-list-controls [data-slot="select-trigger"] { max-width: min(280px, 62vw); }
+.download-source-results { width: 100%; min-width: 0; min-height: 0; flex: 1; overflow: hidden; }
+.download-source-result-groups { display: grid; gap: 10px; padding-right: 10px; }
+.download-source-pagination { flex: 0 0 auto; justify-content: flex-end; margin-top: 2px; }
+.download-source-pagination [data-slot="pagination-content"] { gap: 6px; }
+.download-source-page-label { padding-inline: 6px; color: #9b9ca5; font-size: .68rem; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .download-source-drawer-body .source-note { margin-top: auto; }
 .download-source-empty { margin: 0; padding: 18px; color: #a1a2aa; border: 1px solid #292a31; border-radius: 7px; text-align: center; font-size: .72rem; }
-.download-source-group { overflow: hidden; border-bottom: 1px solid #292a31; background: transparent; }
-.download-source-group-heading { display: flex; min-height: 38px; align-items: center; gap: 9px; padding: 7px 9px; color: #f1f1f3; background: #17181d; font-size: .72rem; font-weight: 620; }
+.download-source-group { display: flex; min-width: 0; min-height: 120px; max-height: 300px; flex-direction: column; overflow: hidden; border: 1px solid #292a31; border-radius: 8px; background: #15161b; }
+.download-source-group-heading { display: flex; min-height: 58px; flex: 0 0 auto; align-items: center; gap: 9px; padding: 10px 12px; color: #f1f1f3; background: #1a1b20; font-size: .72rem; font-weight: 620; }
 .download-source-group-heading > small { margin-left: auto; color: #a3a4ac; font-size: .65rem; font-weight: 450; }
 .download-source-group-heading [data-slot="badge"] { color: #b5b6bd; font-size: .61rem; }
-.download-source-stream { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 12px; padding: 10px 9px; border-top: 1px solid rgb(255 255 255 / 5%); }
+.download-source-group-streams { min-width: 0; min-height: 0; flex: 1; overflow: hidden; }
+.download-source-stream-list { display: grid; }
+.download-source-stream { display: grid; min-height: 70px; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 12px; padding: 10px 9px; border-top: 1px solid rgb(255 255 255 / 5%); }
 .download-source-stream:hover { background: #18191e; }
 .download-source-stream > div { display: grid; min-width: 0; gap: 4px; }
 .download-source-stream strong { color: #e9e9ec; font-size: .69rem; }
