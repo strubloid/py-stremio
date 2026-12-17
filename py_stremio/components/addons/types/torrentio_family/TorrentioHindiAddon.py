@@ -11,4 +11,4 @@ class TorrentioHindiAddon(TorrentioAddon):
     def get_url(self, api_key: str | None = None) -> str:
         if api_key:
             return f"{self.base_url}/language=hindi|realdebrid={api_key}/"
-        return self.base_url
+        return f"{self.base_url}/language=hindi/"

@@ -22,6 +22,7 @@ from py_stremio.components.errors import (
     ErrorEntry,
     ErrorReporter,
     ErrorSummary,
+    error_log_path,
     normalize_error,
     print_error_summary,
     redact_url,
@@ -170,6 +171,38 @@ class TestErrorReporter:
         reporter.report(exception=exc, context="try_addon(torrentio)")
         assert reporter.summary().total_count == 1
         assert len(reporter.summary().entries) == 1
+
+    def test_persists_redacted_error_as_jsonl(self):
+        secret_url = "https://example.com/realdebrid/private-token?token=query-secret"
+        reporter = ErrorReporter()
+        reporter.report(
+            exception=RuntimeError(f"request failed: {secret_url}"),
+            context=f"fetch({secret_url})",
+            url=secret_url,
+        )
+
+        record = json.loads(error_log_path().read_text(encoding="utf-8").splitlines()[0])
+        serialized = json.dumps(record)
+        assert record["exception_type"] == "RuntimeError"
+        assert record["url"] == "https://example.com/realdebrid/***REDACTED***?token=***REDACTED***"
+        assert "private-token" not in serialized
+        assert "query-secret" not in serialized
+
+    def test_debug_mode_prints_one_redacted_traceback_per_category(self, monkeypatch, capsys):
+        monkeypatch.setenv("PY_STREMIO_DEBUG", "true")
+        reporter = ErrorReporter()
+        secret_url = "https://example.com/stream?token=private-value"
+
+        try:
+            raise RuntimeError(f"download failed: {secret_url}")
+        except RuntimeError as exc:
+            reporter.report(exc, context="download")
+        reporter.report(RuntimeError("another download failure"), context="download")
+
+        output = capsys.readouterr().err
+        assert "Traceback (most recent call last)" in output
+        assert "RuntimeError: another download failure" not in output
+        assert "private-value" not in output
 
     def test_duplicate_404_errors_are_grouped(self):
         reporter = ErrorReporter()

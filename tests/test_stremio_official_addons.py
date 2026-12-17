@@ -44,21 +44,23 @@ def test_official_catalog_matches_the_current_stremio_v2_descriptor_collection()
     assert {addon["id"] for addon in addons if addon["protected"]} == {"cinemeta", "local-files"}
 
 
-def test_addons_api_separates_stremio_installed_and_local_and_protects_base_addons(tmp_path, monkeypatch):
-    from types import SimpleNamespace
+def test_addons_api_unifies_stremio_sources_and_protects_base_addons(tmp_path, monkeypatch):
+    from py_stremio.components.addons.stremio_directory import directory
 
     monkeypatch.setenv("PY_STREMIO_DB", str(tmp_path / "stremio-addons.sqlite"))
     monkeypatch.setenv("PY_STREMIO_API_TOKEN", "")
     monkeypatch.setattr("py_stremio.storage.compat._storage_backend", "sqlite")
-    monkeypatch.setattr("py_stremio.components.addons.factory.create_addon_manager", lambda: SimpleNamespace(addons=[]))
     close_connection()
 
     with TestClient(app) as client:
         response = client.get("/api/addons/installed")
         addons = response.json()["addons"]
         stremio = [addon for addon in addons if addon["category"] == "stremio"]
-        removable_official = [addon for addon in stremio if addon["source"] == "stremio" and addon["removable"]]
-        assert len(stremio) == 6
+        removable_official = [addon for addon in stremio if addon['official'] and addon['removable']]
+        assert stremio == addons
+        assert all(item['source'] == 'stremio' for item in addons)
+        assert set(directory()) <= {item['url'] for item in addons}
+        assert len({item['instance_id'] for item in addons}) == len(addons)
         assert len(removable_official) == 4
         assert {addon["instance_id"] for addon in stremio if addon["protected"]} == {"stremio:cinemeta", "stremio:local-files"}
 
@@ -82,25 +84,46 @@ def test_addons_api_separates_stremio_installed_and_local_and_protects_base_addo
 
 
 def test_user_stremio_export_is_listed_as_a_stremio_entry_and_can_be_disabled(tmp_path, monkeypatch):
-    from types import SimpleNamespace
+    from py_stremio.components.addons.factory import create_addon_manager
 
     monkeypatch.setenv("PY_STREMIO_DB", str(tmp_path / "stremio-export.sqlite"))
     monkeypatch.setenv("PY_STREMIO_API_TOKEN", "")
     monkeypatch.setattr("py_stremio.storage.compat._storage_backend", "sqlite")
-    monkeypatch.setattr("py_stremio.components.addons.factory.create_addon_manager", lambda: SimpleNamespace(addons=[]))
     monkeypatch.setattr("py_stremio.components.addons.factory.load_stremio_import_urls", lambda: ["https://imported.example/manifest.json"])
     close_connection()
 
     with TestClient(app) as client:
-        addon = next(item for item in client.get("/api/addons/installed").json()["addons"] if item["source"] == "stremio-import")
+        addon = next(item for item in client.get('/api/addons/installed').json()['addons'] if item['url'] == 'https://imported.example/manifest.json')
         assert addon["category"] == "stremio"
         assert addon["enabled"] is True
 
-        provider_id = addon["instance_id"].removeprefix("stremio-import:")
-        response = client.put(f"/api/addons/stremio/import/{provider_id}", json={"enabled": False})
+        response = client.put(f"/api/addons/installed/{addon['instance_id']}", json={"enabled": False})
         assert response.status_code == 200
         refreshed = next(item for item in client.get("/api/addons/installed").json()["addons"] if item["instance_id"] == addon["instance_id"])
         assert refreshed["enabled"] is False
+        assert all(provider.name != 'imported' for provider in create_addon_manager().addons)
+    close_connection()
+
+
+def test_orion_can_be_disabled_before_configuration(tmp_path, monkeypatch):
+    from py_stremio.components.addons.factory import create_addon_manager
+
+    monkeypatch.setenv('PY_STREMIO_DB', str(tmp_path / 'orion.sqlite'))
+    monkeypatch.setenv('PY_STREMIO_API_TOKEN', '')
+    close_connection()
+    with TestClient(app) as client:
+        def orion():
+            return next(row for row in client.get('/api/addons/installed').json()['addons']
+                        if row['url'] == 'https://5a0d1888fa64-orion.baby-beamup.club/manifest.json')
+
+        addon = orion()
+        path = '/api/addons/installed/' + addon['instance_id']
+        assert addon['configure_url'].endswith('/configure')
+        assert client.put(path, json={'enabled': False}).status_code == 200
+        assert orion()['enabled'] is False
+        assert client.put(path, json={'enabled': True}).status_code == 200
+        assert orion()['enabled'] is True
+        assert all(provider.transport_url != addon['url'] for provider in create_addon_manager().addons)
     close_connection()
 
 
@@ -141,6 +164,34 @@ def test_stremio_imports_receive_real_debrid_configuration(tmp_path, monkeypatch
     monkeypatch.setattr("py_stremio.components.addons.factory.settings.REAL_DEBRID_API_KEY", "test-rd-key")
     close_connection()
     init_db()
+
+    manager = create_addon_manager()
+
+    assert any("realdebrid=test-rd-key" in addon.get_url(addon.api_key) for addon in manager.addons)
+    close_connection()
+
+
+def test_ui_installed_stremio_addons_receive_real_debrid_configuration(tmp_path, monkeypatch):
+    from py_stremio.components.addons.factory import create_addon_manager
+    from py_stremio.components.addons.management import install
+    from py_stremio.storage.db import init_db
+
+    addon_url = "https://torrentio.strem.fun/manifest.json"
+    monkeypatch.setenv("PY_STREMIO_DB", str(tmp_path / "installed-addon-rd.sqlite"))
+    monkeypatch.setattr("py_stremio.storage.compat._storage_backend", "sqlite")
+    monkeypatch.setattr("py_stremio.components.addons.factory._register_builtin_addons", lambda _manager: None)
+    monkeypatch.setattr("py_stremio.components.addons.factory.load_addon_urls", lambda: [])
+    monkeypatch.setattr("py_stremio.components.addons.factory.load_stremio_import_urls", lambda: [])
+    monkeypatch.setattr("py_stremio.components.addons.factory.settings.REAL_DEBRID_API_KEY", "test-rd-key")
+    close_connection()
+    init_db()
+    install(addon_url, {
+        "id": "org.example.torrentio",
+        "version": "1.0.0",
+        "name": "Torrentio",
+        "types": ["movie", "series"],
+        "resources": ["stream"],
+    })
 
     manager = create_addon_manager()
 

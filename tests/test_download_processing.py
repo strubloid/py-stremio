@@ -19,6 +19,17 @@ def _download_settings():
     return SimpleNamespace(LIMIT_EPISODES=0, MIN_COMPLETED_VIDEO_SIZE_MB=0)
 
 
+def test_process_season_folder_returns_reason_when_season_is_disabled(tmp_path):
+    save_config(
+        tmp_path / "download-config.json",
+        DownloadConfig(type="series", title="Example Show", season=1, episode_count=3, enabled=False),
+    )
+
+    result = process_season_folder(tmp_path)
+
+    assert result == {"skipped": True, "reason": "season disabled"}
+
+
 def test_set_current_episode_skips_disk_write_when_value_unchanged(tmp_path, monkeypatch):
     config = DownloadConfig(type="series", current_episode_download=3)
     calls = []
@@ -75,7 +86,6 @@ def test_process_season_folder_skips_upcoming_and_unscheduled_episodes(tmp_path,
 
     monkeypatch.setenv("PY_STREMIO_DB", str(tmp_path / "upcoming-processing.sqlite"))
     monkeypatch.setattr(settings, "ROOT_FOLDER", tmp_path)
-    monkeypatch.setattr(settings, "CALENDAR_RELEASE_GRACE_HOURS", 0)
     monkeypatch.setattr(settings, "FAILED_ITEM_AUTO_RESET_DAYS", 0)
     monkeypatch.setattr(settings, "MAX_DOWNLOAD_ATTEMPTS", 5)
     monkeypatch.setattr(settings, "LIMIT_EPISODES", 0)
@@ -118,13 +128,299 @@ def test_process_season_folder_skips_upcoming_and_unscheduled_episodes(tmp_path,
         lambda **kwargs: download_attempts.append(kwargs["episode"]),
     )
 
-    missing = _missing_episodes(folder, config, state, season=3, existing_episodes=set(range(1, 13)))
+    missing = _missing_episodes(folder, config, state, season=3, existing_episodes=set(range(1, 12)))
     forced = process_season_folder(folder, force_episode=15)
 
-    assert missing == []
+    assert missing == [12]
     assert forced["skipped"] is True
     assert download_attempts == []
     assert (folder / "One Punch Man_s03e15.mkv.part").exists()
+    close_connection()
+
+
+def test_download_all_includes_released_episode_beyond_saved_count(tmp_path, monkeypatch):
+    from py_stremio.components.download import processing
+    from py_stremio.storage.catalog import get_or_create_series
+    from py_stremio.storage.db import close_connection, init_db, transaction
+
+    monkeypatch.setenv('PY_STREMIO_DB', str(tmp_path / 'stale.sqlite'))
+    monkeypatch.setattr(processing.settings, 'ROOT_FOLDER', tmp_path)
+    close_connection()
+    init_db()
+    folder = tmp_path / 'series' / 'Example' / 's01'
+    folder.mkdir(parents=True)
+    series_id = get_or_create_series('Example', 'series/Example')
+    with transaction() as conn:
+        conn.executemany('INSERT INTO calendar_episodes(series_id, season, episode, title, release_at) VALUES (?, 1, ?, ?, ?)', [
+            (series_id, 13, 'Released', '2020-01-01T00:00:00+00:00'),
+            (series_id, 14, 'Future', '2099-01-01T00:00:00+00:00'),
+        ])
+    config = DownloadConfig(type='series', season=1, title='Example', episode_count=12,
+                            current_episode_download=13, available_episodes=list(range(1, 13)))
+    monkeypatch.setattr(processing, 'load_config', lambda path: (config, path / 'download-config.json'))
+    monkeypatch.setattr(processing, '_existing_episodes_for_folder', lambda *_: set(range(1, 13)))
+    task = processing.setup_season_folder(folder)
+    close_connection()
+    assert task.missing_episodes == [13]
+
+
+def test_forced_episode_download_uses_release_time_without_calendar_grace(tmp_path, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+
+    from py_stremio.components.configs.app_settings import settings
+    from py_stremio.storage.catalog import get_or_create_season, get_or_create_series
+    from py_stremio.storage.db import close_connection, init_db, transaction
+
+    monkeypatch.setenv("PY_STREMIO_DB", str(tmp_path / "forced-episode-release.sqlite"))
+    monkeypatch.setattr(settings, "ROOT_FOLDER", tmp_path)
+    monkeypatch.setattr(settings, "FAILED_ITEM_AUTO_RESET_DAYS", 0)
+    monkeypatch.setattr(settings, "MAX_DOWNLOAD_ATTEMPTS", 5)
+    monkeypatch.setattr(settings, "LIMIT_EPISODES", 0)
+    close_connection()
+    init_db()
+
+    folder = tmp_path / "series" / "Example Show" / "s08"
+    folder.mkdir(parents=True)
+    series_id = get_or_create_series("Example Show", "series/Example Show", "tt1234567")
+    get_or_create_season(series_id, 8, "series/Example Show/s08", {
+        "episode_count": 12,
+        "available_episodes": list(range(1, 13)),
+    })
+    released_at = (datetime.now(timezone.utc) - timedelta(hours=12)).isoformat()
+    with transaction() as conn:
+        conn.execute(
+            """INSERT INTO calendar_episodes(series_id, season, episode, title, release_at)
+               VALUES (?, 8, 13, 'Episode 13', ?)""",
+            (series_id, released_at),
+        )
+    save_config(folder / "download-config.json", DownloadConfig(
+        type="series",
+        title="Example Show",
+        imdb_id="tt1234567",
+        season=8,
+        episode_count=12,
+        available_episodes=list(range(1, 13)),
+    ))
+    searched_episodes = []
+    monkeypatch.setattr(
+        "py_stremio.components.download.processing.search_and_download",
+        lambda **kwargs: searched_episodes.append(kwargs["episode"]) or {
+            "success": True,
+            "filename": "Example Show_s08e13.mkv",
+            "quality": "1080p",
+            "working_urls": [],
+        },
+    )
+
+    result = process_season_folder(folder, force_episode=13, quiet_output=True)
+
+    assert searched_episodes == [13]
+    assert result["downloaded"] == 1
+    close_connection()
+
+
+def test_selected_addon_is_tried_first_then_other_addons_when_it_fails(tmp_path, monkeypatch):
+    from py_stremio.components.addons.models import StreamInfo
+    from py_stremio.components.download import subtitle_service
+    from py_stremio.components.stremio import stremio_client
+
+    monkeypatch.setattr("py_stremio.storage.compat._storage_backend", "json")
+    folder = tmp_path / "series" / "Example Show" / "s08"
+    folder.mkdir(parents=True)
+    save_config(folder / "download-config.json", DownloadConfig(
+        type="series",
+        title="Example Show",
+        imdb_id="tt1234567",
+        season=8,
+        episode_count=1,
+        available_episodes=[1],
+        quality=QualitySettings(preferred="1080p"),
+    ))
+    selected_stream = StreamInfo(
+        name="Selected 1080p",
+        url="https://selected.test/episode.mkv",
+        title="Example.Show.S08E01",
+        addon_name="SelectedAddon",
+        addon_url="https://selected-addon",
+    )
+    fallback_stream = StreamInfo(
+        name="Fallback 1080p",
+        url="https://fallback.test/episode.mkv",
+        title="Example.Show.S08E01",
+        addon_name="FallbackAddon",
+        addon_url="https://fallback-addon",
+    )
+    searched = []
+    downloaded = []
+
+    monkeypatch.setattr(stremio_client, "_resolve_imdb_id", lambda title, imdb_id, season: "tt1234567")
+    monkeypatch.setattr(
+        stremio_client,
+        "search_working_addons_for_streams",
+        lambda id_type, stremio_id, working_addons, **kwargs: (
+            searched.append(("selected", list(working_addons)))
+            or ([selected_stream], ["https://selected-addon"])
+        ),
+    )
+    monkeypatch.setattr(
+        stremio_client,
+        "search_remaining_addons_for_streams",
+        lambda id_type, stremio_id, excluded_addons, **kwargs: (
+            searched.append(("remaining", list(excluded_addons)))
+            or ([fallback_stream], ["https://fallback-addon"])
+        ),
+    )
+    monkeypatch.setattr(stremio_client.settings, "DRY_RUN", False)
+    monkeypatch.setattr(stremio_client, "audio_matches_preference", lambda *_args, **_kwargs: True)
+    monkeypatch.setattr(subtitle_service, "ensure_subtitle_for_downloaded_file", lambda *_args, **_kwargs: None)
+
+    def fake_download(download_url, filename, **_kwargs):
+        downloaded.append(download_url)
+        if "selected" in download_url:
+            raise RuntimeError("selected source went offline")
+
+    monkeypatch.setattr(stremio_client, "download_stream_to_file", fake_download)
+    monkeypatch.setattr(
+        "py_stremio.components.download.processing.settings",
+        SimpleNamespace(LIMIT_EPISODES=0, MIN_COMPLETED_VIDEO_SIZE_MB=0, MAX_DOWNLOAD_ATTEMPTS=1),
+    )
+
+    result = process_season_folder(
+        folder,
+        force_episode=1,
+        selected_addon="https://selected-addon",
+        quiet_output=True,
+        max_workers=1,
+    )
+
+    assert searched == [
+        ("selected", ["https://selected-addon"]),
+        ("remaining", ["https://selected-addon"]),
+    ]
+    assert downloaded == ["https://selected.test/episode.mkv", "https://fallback.test/episode.mkv"]
+    assert result["downloaded"] == 1
+    assert result["failed"] == 0
+
+
+def test_selected_movie_addon_is_tried_first_then_other_addons_when_it_fails(tmp_path, monkeypatch):
+    from py_stremio.components.addons.models import StreamInfo
+    from py_stremio.components.download import subtitle_service
+    from py_stremio.components.stremio import stremio_client
+
+    monkeypatch.setattr("py_stremio.storage.compat._storage_backend", "json")
+    folder = tmp_path / "movies" / "Example Movie"
+    folder.mkdir(parents=True)
+    save_config(folder / "download-config.json", DownloadConfig(
+        type="movies",
+        title="Example Movie",
+        imdb_id="tt7654321",
+        search_group="Example Movie",
+        quality=QualitySettings(preferred="1080p"),
+    ))
+    selected_stream = StreamInfo(
+        name="Selected 1080p",
+        url="https://selected.test/movie.mkv",
+        title="Example Movie 2024 1080p",
+        addon_name="SelectedAddon",
+        addon_url="https://selected-addon",
+    )
+    fallback_stream = StreamInfo(
+        name="Fallback 1080p",
+        url="https://fallback.test/movie.mkv",
+        title="Example Movie 2024 1080p",
+        addon_name="FallbackAddon",
+        addon_url="https://fallback-addon",
+    )
+    searched = []
+    downloaded = []
+
+    monkeypatch.setattr(stremio_client, "_resolve_imdb_id", lambda title, imdb_id, season: "tt7654321")
+    monkeypatch.setattr(
+        stremio_client,
+        "search_working_addons_for_streams",
+        lambda id_type, stremio_id, working_addons, **kwargs: (
+            searched.append(("selected", list(working_addons)))
+            or ([selected_stream], ["https://selected-addon"])
+        ),
+    )
+    monkeypatch.setattr(
+        stremio_client,
+        "search_remaining_addons_for_streams",
+        lambda id_type, stremio_id, excluded_addons, **kwargs: (
+            searched.append(("remaining", list(excluded_addons)))
+            or ([fallback_stream], ["https://fallback-addon"])
+        ),
+    )
+    monkeypatch.setattr(stremio_client.settings, "DRY_RUN", False)
+    monkeypatch.setattr(stremio_client, "audio_matches_preference", lambda *_args, **_kwargs: True)
+    monkeypatch.setattr(subtitle_service, "ensure_subtitle_for_downloaded_file", lambda *_args, **_kwargs: None)
+
+    def fake_download(download_url, filename, **_kwargs):
+        downloaded.append(download_url)
+        if "selected" in download_url:
+            raise RuntimeError("selected source went offline")
+
+    monkeypatch.setattr(stremio_client, "download_stream_to_file", fake_download)
+
+    result = process_movie_folder(folder, selected_addon="https://selected-addon")
+
+    assert searched[0] == ("selected", ["https://selected-addon"])
+    assert ("remaining", ["https://selected-addon"]) in searched
+    assert downloaded[0] == "https://selected.test/movie.mkv"
+    assert "https://fallback.test/movie.mkv" in downloaded
+    assert result["downloaded"] == 1
+
+
+def test_episode_present_on_disk_is_not_requeued_when_catalog_inventory_is_stale(tmp_path, monkeypatch):
+    from py_stremio.components.configs.app_settings import settings
+    from py_stremio.storage.catalog import get_or_create_season, get_or_create_series, upsert_files
+    from py_stremio.storage.db import close_connection, init_db
+
+    monkeypatch.setenv("PY_STREMIO_DB", str(tmp_path / "stale-catalog.sqlite"))
+    monkeypatch.setattr("py_stremio.storage.compat._storage_backend", "sqlite")
+    monkeypatch.setattr(settings, "ROOT_FOLDER", tmp_path)
+    monkeypatch.setattr(settings, "LIMIT_EPISODES", 0)
+    monkeypatch.setattr(settings, "MIN_COMPLETED_VIDEO_SIZE_MB", 0)
+    monkeypatch.setattr(settings, "MAX_DOWNLOAD_ATTEMPTS", 1)
+    monkeypatch.setattr(settings, "FAILED_ITEM_AUTO_RESET_DAYS", 0)
+    close_connection()
+    init_db()
+
+    folder = tmp_path / "series" / "Example Show" / "s01"
+    folder.mkdir(parents=True)
+    series_id = get_or_create_series("Example Show", "series/Example Show", "tt1234567")
+    season_id = get_or_create_season(series_id, 1, "series/Example Show/s01", {
+        "enabled": True,
+        "episode_count": 13,
+        "available_episodes": list(range(1, 14)),
+        "current_episode_download": 13,
+    })
+    upsert_files("season", season_id, [{
+        "rel_path": f"Example Show_s01e{episode:02d}.mkv",
+        "episode": episode,
+        "size": 10,
+        "mtime_ns": 1,
+        "is_part": False,
+    } for episode in range(1, 13)])
+    for episode in range(1, 13):
+        (folder / f"Example Show_s01e{episode:02d}.mkv").write_bytes(b"video")
+    (folder / "example.show.s01e13.1080p.web.h264.mkv").write_bytes(b"video")
+
+    attempted = []
+    monkeypatch.setattr(
+        "py_stremio.components.download.processing.search_and_download",
+        lambda **kwargs: attempted.append(kwargs["episode"]) or {
+            "success": False,
+            "error": "should not be searched",
+            "working_urls": [],
+        },
+    )
+
+    result = process_season_folder(folder, quiet_output=True, max_workers=1)
+
+    assert attempted == []
+    assert result["downloaded"] == 0
+    assert result["failed"] == 0
     close_connection()
 
 
@@ -739,7 +1035,7 @@ def test_process_season_folder_skips_unverified_season_without_episode_count(tmp
     result = process_season_folder(tmp_path)
 
     assert calls == []
-    assert result == {"skipped": True, "reason": "setup returned no task"}
+    assert result == {"skipped": True, "reason": "season episode count is unknown"}
 
 
 

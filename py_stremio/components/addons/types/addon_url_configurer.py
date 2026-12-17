@@ -1,6 +1,7 @@
 """Base interface for host-specific addon URL configuration."""
 
 from abc import ABC, abstractmethod
+from urllib.parse import urlsplit
 from urllib.parse import urlparse
 
 
@@ -12,7 +13,7 @@ class AddonUrlConfigurer(ABC):
 
     def matches(self, url: str) -> bool:
         """Return True when this configurer should handle *url*."""
-        return self.host_match in url
+        return urlsplit(url).netloc.lower() == self.host_match
 
     def normalize(self, url: str) -> str:
         """Return the clean persisted URL for this addon type."""

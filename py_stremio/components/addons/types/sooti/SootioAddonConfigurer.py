@@ -12,7 +12,7 @@ class SootioAddonConfigurer(AddonUrlConfigurer):
 
     def matches(self, url: str) -> bool:
         parsed = urlparse(url)
-        return "sooti.info" in parsed.netloc
+        return parsed.netloc == self.host_match
 
     def normalize(self, url: str) -> str:
         parsed = urlparse(url.strip().rstrip("/").removesuffix("/manifest.json"))

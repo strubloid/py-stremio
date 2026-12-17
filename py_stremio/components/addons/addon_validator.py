@@ -382,7 +382,7 @@ def validate_active_addons(
     """Validate every provider currently registered and disable unavailable ones."""
     from py_stremio.components.addons.factory import create_addon_manager
     from py_stremio.components.addons.management import list_installed, uninstall
-    from py_stremio.components.addons.manager import _addon_url
+    from py_stremio.components.addons.official_addons import list_official_addons, set_official_addon_state
     from py_stremio.storage.catalog import disable_addon, upsert_addon
     from py_stremio.storage.db import init_db
 
@@ -394,6 +394,7 @@ def validate_active_addons(
         _active_url_identity(descriptor["transport_url"]): descriptor
         for descriptor in list_installed()
     }
+    official = {_active_url_identity(item['transport_url']): item['id'] for item in list_official_addons()}
     results: dict[int, bool] = {}
     with ThreadPoolExecutor(max_workers=min(VALIDATION_CONCURRENCY, len(providers))) as executor:
         futures = {executor.submit(_check_active_addon, addon): addon for addon in providers}
@@ -416,7 +417,12 @@ def validate_active_addons(
         if results.get(id(addon), False):
             working_count += 1
             continue
-        url = _addon_url(addon)
+        url = getattr(addon, 'transport_url', None) or addon.get_url(None)
+        official_id = official.get(_active_url_identity(url))
+        if official_id:
+            set_official_addon_state(official_id, enabled=False)
+            failed_count += 1
+            continue
         descriptor = installed_by_url.get(_active_url_identity(url))
         if descriptor:
             uninstall(descriptor["instance_id"])

@@ -68,7 +68,7 @@ class HDHubAddon(HttpAddon):
                     title=stream.get("title"),
                     addon_name=self.name,
                     filename=behavior_hints.get("filename"),
-                    addon_url=self.get_url(None),
+                    addon_url=self.source_ref or self.base_url,
                     sources=stream.get("sources"),
                     seeders=None,
                     imdb_id=None,

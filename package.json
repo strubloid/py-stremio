@@ -3,6 +3,8 @@
   "private": true,
   "scripts": {
     "dev": "node ui/react/scripts/dev.mjs",
+    "start-b": "node ui/react/scripts/service.mjs run backend",
+    "start-f": "node ui/react/scripts/service.mjs run frontend",
     "start-backend": "node ui/react/scripts/service.mjs start backend",
     "start-frontend": "node ui/react/scripts/service.mjs start frontend",
     "stop-backend": "node ui/react/scripts/service.mjs stop backend",

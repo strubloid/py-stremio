@@ -575,7 +575,7 @@ export function App() {
     }
   }
 
-  const redownload = async (owner: { id: number; kind: 'season' | 'movie' }, episode?: number) => {
+  const redownload = async (owner: { id: number; kind: 'season' | 'movie' }, episode?: number, addonUrl?: string) => {
     const actionKey = `${owner.kind}-${owner.id}-${episode ?? 0}`
     setBusyAction(actionKey)
     const headers = new Headers({ 'Content-Type': 'application/json' })
@@ -584,7 +584,7 @@ export function App() {
       const response = await fetch(`/api/episodes/${owner.id}/redownload`, {
         method: 'POST',
         headers,
-        body: JSON.stringify({ kind: owner.kind, episode }),
+        body: JSON.stringify({ kind: owner.kind, episode, addon_url: addonUrl }),
       })
       const body = await response.json() as { detail?: string }
       if (!response.ok) throw new Error(body.detail || (response.status === 401 ? 'The API token was rejected.' : 'Could not queue this re-download.'))
@@ -840,8 +840,10 @@ export function App() {
       if (!response.ok) throw new Error(response.status === 401 ? 'The API token was rejected.' : 'Could not save settings.')
       setSettings(await response.json() as SettingsValues)
       setError(null)
+      return true
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : 'Could not save settings.')
+      return false
     } finally {
       setSavingSettings(false)
     }
@@ -1021,7 +1023,7 @@ export function App() {
             onBack={() => { window.history.pushState({}, '', '/series'); setSelectedSeriesId(null); setSelectedSeasonId(null); setDetailOwner(null) }}
             onSelectSeason={selectSeason}
             onSetWatched={(episodes, watched) => selectedSeason && void setWatched({ id: selectedSeason.id, kind: 'season' }, episodes, watched)}
-            onRedownload={(season, episode) => void redownload({ id: season.id, kind: 'season' }, episode)}
+            onRedownload={(season, episode, addonUrl) => void redownload({ id: season.id, kind: 'season' }, episode, addonUrl)}
             onDownloadFromSource={(season, episode, addonUrl) => void runJob('download-quick', { kind: 'season', id: season.id, title: selectedSeries.title }, addonUrl, episode)}
             onDeleteFile={(season, episode) => void deleteEpisodeFile(season, episode)}
           /> : <LibraryHome section="series" series={series} movies={movies} spotlight={spotlight} search={search} layout={settings?.library_layout ?? 'stremio'} onOpenSeries={openSeries} onOpenMovie={openMovie} onOpenSpotlight={openSpotlight} onRefreshSpotlight={() => void runJob('calendar-refresh')} />
@@ -1029,10 +1031,11 @@ export function App() {
               movie={selectedMovie}
               history={detailOwner?.kind === 'movie' ? history : null}
               loading={detailLoading && detailOwner?.kind === 'movie'}
-              busy={busyAction === `movie-${selectedMovie.id}-0`}
+              token={token}
+              busy={busyAction !== null || Boolean(jobs?.active.some(job => ['download', 'download-quick', 'redownload'].includes(job.job)))}
               onBack={() => { window.history.pushState({}, '', '/films'); setSelectedMovieId(null); setDetailOwner(null) }}
               onSetWatched={(watched) => void setWatched({ id: selectedMovie.id, kind: 'movie' }, [0], watched)}
-              onRedownload={() => void redownload({ id: selectedMovie.id, kind: 'movie' })}
+              onDownload={(addonUrl, replace) => replace ? void redownload({ id: selectedMovie.id, kind: 'movie' }, undefined, addonUrl) : void runJob('download-quick', selectedMovie, addonUrl)}
                /> : <LibraryHome section="movies" series={series} movies={movies} spotlight={spotlight} search={search} layout={settings?.library_layout ?? 'stremio'} onOpenSeries={openSeries} onOpenMovie={openMovie} onOpenSpotlight={openSpotlight} onRefreshSpotlight={() => void runJob('calendar-refresh')} />
             : section === 'download' ? <DownloadPage entries={library?.entries ?? []} events={events} jobOutput={jobOutput} running={Boolean(jobs?.active.some((job) => job.job === 'download' || job.job === 'download-quick'))} updating={Boolean(jobs?.active.some((job) => job.job === 'configs'))} downloadRunning={Boolean(jobs?.active.some((job) => job.job === 'download' || job.job === 'download-quick'))} stopping={Boolean(jobs?.active.some((job) => (job.job === 'download' || job.job === 'download-quick') && job.status === 'stopping'))} onStopDownloads={() => void stopDownloads()} busy={busyAction !== null} downloadThreads={settings?.download_threads ?? 2} onDownloadThreadsChange={updateDownloadThreads} activeWorkers={controls?.threads ?? null} onActiveWorkersChange={(threads) => void updateControls({ threads })} onStart={(job) => void runJob(job)} onStartItem={(item, addonUrl, episode) => void runJob('download-quick', item, addonUrl, episode)} token={token} audioLanguage={settings?.preferred_audio_language ?? 'english'} subtitleLanguages={settings?.preferred_subtitle_languages ?? ['english']} />
                  : section === 'addons' ? <AddonsPage token={token} /> : section === 'news' ? <NewsPage
@@ -1053,7 +1056,7 @@ export function App() {
                 onMonthChange={changeCalendarMonth}
                 onSelectDate={setCalendarDate}
                 onRefresh={refreshCalendar}
-              /> : section === 'settings' ? settings ? <SettingsPage settings={settings} saving={savingSettings} savingLayout={savingLayout} onSave={updateSettings} onLayoutChange={updateLayout} /> : <LoadingLibrary />
+              /> : section === 'settings' ? settings ? <SettingsPage token={token} settings={settings} saving={savingSettings} savingLayout={savingLayout} onSave={updateSettings} onLayoutChange={updateLayout} /> : <LoadingLibrary />
                 : <OperationsPanel jobs={jobs} addons={addons} events={events} controls={controls} updateControls={updateControls} runJob={runJob} busyAction={busyAction} removingAddonId={removingAddonId} onRemoveAddon={(addonId) => void removeAddon(addonId)} />}
         </ScrollArea>
       </div>

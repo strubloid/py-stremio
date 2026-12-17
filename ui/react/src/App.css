@@ -267,8 +267,9 @@
 .episode-source-group.is-selected { border-radius: 8px; background: rgb(255 255 255 / 4%); }
 .episode-source-provider { display: flex; align-items: center; gap: 8px; padding: 9px 8px 5px; color: #e5e5e8; }
 .episode-source-provider strong { overflow: hidden; font-size: .69rem; text-overflow: ellipsis; white-space: nowrap; }
-.episode-source-provider [data-slot="badge"] { color: #c3c3c8; border-color: rgb(255 255 255 / 18%); font-size: .57rem; }
-.episode-source-row { display: grid; grid-template-columns: minmax(0, 1fr) 34px; align-items: center; gap: 8px; padding: 9px 7px; border-radius: 7px; }
+.episode-source-provider button, .download-source-group-heading button { margin-left: auto; }
+.download-source-group-heading strong { overflow-wrap: anywhere; }
+.episode-source-row { display: grid; grid-template-columns: minmax(0, 1fr); align-items: center; gap: 8px; padding: 9px 7px; border-radius: 7px; }
 .episode-source-row:hover { background: rgb(255 255 255 / 6%); }
 .episode-source-copy { display: grid; min-width: 0; gap: 4px; }
 .episode-source-copy strong { color: #e5e5e8; font-size: .68rem; }
@@ -1208,8 +1209,24 @@
   .news-item-action { width: 100%; flex-direction: row; align-items: center; justify-content: space-between; }
 }
 
-.addons-page { min-height: 100%; padding: 0 0 34px; color: #f0eef7; }
-.addons-toolbar { position: sticky; top: 0; z-index: 10; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; margin: 0 -1px 22px; padding: 18px 1px 14px; background: linear-gradient(#08090b 85%, rgb(8 9 11 / 0%)); }
+.app-content-scroll > [data-slot="scroll-area-viewport"]:has(> .addons-page) { display: flex; flex-direction: column; }
+.addons-page { display: flex; flex-direction: column; flex: 1; min-height: 0; padding-bottom: 12px; color: #f0eef7; }
+.addons-results { flex: 1; min-height: 0; container-type: inline-size; }
+.addons-results > [data-slot="scroll-area-viewport"] { padding-right: 16px; overscroll-behavior: contain; }
+.addons-results [data-slot="scroll-area-scrollbar"] { width: 12px; background: #16151e; border-radius: 8px; }
+.addons-results [data-slot="scroll-area-thumb"] { background: #655e80; cursor: grab; }
+.addons-results [data-slot="scroll-area-thumb"]:hover { background: #a692de; }
+.addons-results [data-slot="scroll-area-thumb"]:active { cursor: grabbing; }
+.addons-heading, .addons-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 16px; padding-block: 16px; }
+.addons-heading h1 { font-size: 1.65rem; font-weight: 650; letter-spacing: -.025em; }
+.addons-heading p, .addon-host { font-size: .8rem; color: #b2afc3; overflow-wrap: anywhere; }
+.addons-toolbar { position: sticky; top: 0; z-index: 10; background: #08090b; border-bottom: 1px solid #33323d; }
+.addons-toolbar [data-slot="tabs"] { max-width: 100%; overflow-x: auto; padding-bottom: 6px; }
+.addons-toolbar [data-slot="tabs-trigger"][data-active] { color: #c3b2ff; }
+.addons-toolbar [data-slot="tabs-trigger"]::after { background: currentColor; }
+.addons-views { padding: 3px; background: #16151e; border: 1px solid #373642; border-radius: 10px; }
+.addons-views [data-slot="toggle-group-item"] { width: 36px; height: 34px; color: #b2afc3; border-radius: 7px; }
+.addons-views [data-slot="toggle-group-item"][aria-pressed="true"] { background: #40335f; color: #e4d9ff; }
 .addons-filters, .addons-toolbar-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
 .addons-filters [data-slot="select-trigger"] { min-width: 148px; height: 42px; border-color: #373642; background: #17161f; }
 .addons-toolbar-actions { margin-left: auto; }
@@ -1221,33 +1238,33 @@
 .addons-search { position: relative; display: flex; min-width: min(290px, 36vw); align-items: center; color: #aaa6b7; }
 .addons-search svg { position: absolute; left: 13px; z-index: 1; }
 .addons-search input { height: 42px; padding-left: 39px; color: #f0eef7; background: #17161f; border-color: #373642; }
-.addons-list { display: grid; gap: 18px; }
-.addon-card { display: flex; min-height: 145px; align-items: center; justify-content: space-between; gap: 24px; padding: 22px 24px; background: #17171d; border: 1px solid #33323d; border-radius: 12px; transition: border-color 160ms ease-out, background-color 160ms ease-out; }
-.addon-card:hover { background: #1c1b24; border-color: #4e4a5d; }
-.addon-card--stremio { background: #201b2c; border-color: #514364; }
-.addon-card--stremio:hover { background: #282138; border-color: #756092; }
-.addon-card--builtin { background: #19212c; border-color: #3b5168; }
-.addon-card--builtin:hover { background: #202b39; border-color: #587b9d; }
-.addon-card--local { background: #192620; border-color: #385b48; }
-.addon-card--local:hover { background: #203229; border-color: #4e8065; }
-.addon-identity { display: flex; min-width: 0; flex: 1; align-items: center; gap: 22px; padding: 0; color: inherit; background: transparent; border: 0; text-align: left; }
-.addon-logo { display: grid; width: 92px; height: 92px; flex: 0 0 auto; place-items: center; object-fit: contain; border-radius: 8px; }
-.addon-logo-wrap { position: relative; display: block; width: 92px; height: 92px; flex: 0 0 auto; }
+.addons-list { display: grid; grid-template-columns: minmax(0, 1fr); }
+.addon-card { display: flex; align-items: center; gap: 24px; padding: 20px 16px; border-bottom: 1px solid #2b2935; transition: background-color 160ms ease-out; }
+.addon-card:hover, .addon-card:focus-within { background: #17161f; }
+.addon-identity { display: flex; justify-content: flex-start; min-width: 0; height: auto; flex: 1; align-items: center; gap: 20px; padding: 0; color: inherit; background: transparent; border: 0; text-align: left; white-space: normal; font-weight: 400; }
+.addon-identity:hover { background: transparent; }
+.addon-logo, .addon-logo-wrap { width: 68px; height: 68px; flex: 0 0 auto; border-radius: 10px; }
+.addon-logo { display: grid; place-items: center; object-fit: contain; }
+.addon-logo-wrap { position: relative; display: block; }
 .addon-logo-wrap .addon-logo { position: absolute; inset: 0; }
-.addon-logo-wrap .addon-logo-fallback { display: none; }
+.addon-logo-wrap img + .addon-logo-fallback { display: none; }
 .addon-logo-wrap[data-image-error="true"] .addon-logo { display: none; }
 .addon-logo-wrap[data-image-error="true"] .addon-logo-fallback { display: grid; }
 .addon-logo-fallback { color: #a7a2b5; background: #24232d; }
-.addon-info { display: grid; min-width: 0; gap: 7px; }
+.addon-info { display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; gap: 4px; }
 .addon-name-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: 9px; }
-.addon-name-line strong { font-size: 1.25rem; font-weight: 600; overflow-wrap: anywhere; }
+.addon-name-line strong { font-size: 1.1rem; font-weight: 600; overflow-wrap: anywhere; }
+.addon-status { display: inline-flex; align-items: center; gap: 6px; font-size: .75rem; font-weight: 500; white-space: nowrap; color: #b5b1c5; }
+.addon-status::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.addon-status[data-state="Enabled"] { color: #68dfa3; }
+.addon-status[data-state="Needs setup"] { color: #f6c47d; }
+.addon-status[data-state="Disabled"] { color: #ef9aa7; }
 .addon-name-line small, .addon-types, .addon-capabilities { color: #aaa6b7; font-size: .78rem; }
-.addon-description { color: #e0dee7; font-size: .88rem; line-height: 1.45; overflow-wrap: anywhere; }
+.addon-description { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; max-width: 76ch; color: #e0dee7; font-size: .88rem; line-height: 1.45; overflow-wrap: anywhere; }
+.addon-types, .addon-dialog { overflow-wrap: anywhere; }
 .addon-category-line { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .addon-category-badge[data-slot="badge"] { min-height: 24px; padding: 3px 9px; border: 1px solid; border-radius: 999px; font-size: .7rem; font-weight: 650; line-height: 1.2; }
 .addon-category-badge--stremio[data-slot="badge"] { color: #e1d6ff; background: #332951; border-color: #67528f; }
-.addon-category-badge--builtin[data-slot="badge"] { color: #c7e4ff; background: #1d3044; border-color: #416b91; }
-.addon-category-badge--local[data-slot="badge"] { color: #bdf1d5; background: #193b2e; border-color: #39805f; }
 .addon-state-label { color: #c5c1ce; font-size: .72rem; }
 .addon-source-label, .addon-runtime-note { color: #aaa6b7; font-size: .76rem; line-height: 1.45; }
 .addon-runtime-note { margin: -8px 0 0; }
@@ -1294,7 +1311,7 @@
   .addons-toolbar-actions { margin-left: 0; }
   .addons-search { min-width: 0; flex: 1; }
   .addon-card { align-items: flex-start; flex-direction: column; gap: 16px; padding: 18px; }
-  .addon-identity { align-items: flex-start; gap: 14px; }
+  .addon-identity { align-items: flex-start; gap: 14px; width: 100%; flex: auto; }
   .addon-logo { width: 60px; height: 60px; }
   .addon-logo-wrap { width: 60px; height: 60px; }
   .addon-card-actions { width: 100%; flex-wrap: wrap; }
@@ -1310,6 +1327,65 @@
   .addon-name-line strong { font-size: 1.05rem; }
   .addon-dialog { padding: 22px 18px; }
   .addon-dialog [data-slot="dialog-footer"] { bottom: 0; margin: 0 -18px -22px; padding: 14px 18px 18px; }
+}
+
+.addons-list--list .addon-card { content-visibility: auto; contain-intrinsic-block-size: auto 114px; }
+.addons-list--grid { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; padding-block: 16px; }
+.addons-list--grid .addon-card { position: relative; display: grid; grid-template-rows: 1fr auto; gap: 16px; min-width: 0; padding: 16px; background: #15151d; border: 1px solid #302f3e; border-radius: 14px; content-visibility: auto; contain-intrinsic-block-size: auto 216px; }
+.addons-list--grid .addon-card:is(:hover, :focus-within) { background: #1c1b28; border-color: #78689f; }
+.addons-list--grid .addon-identity { width: 100%; align-items: flex-start; flex-direction: column; gap: 12px; }
+.addons-list--grid .addon-status { position: absolute; top: 26px; right: 16px; pointer-events: none; }
+.addons-list--grid :is(.addon-logo, .addon-logo-wrap) { width: 42px; height: 42px; }
+.addons-list--grid .addon-info, .addons-table .addon-info { width: 100%; }
+.addons-list--grid .addon-name-line, .addons-table .addon-name-line { flex-wrap: nowrap; }
+.addons-list--grid :is(.addon-name-line strong, .addon-types, .addon-host), .addons-table :is(.addon-name-line strong, .addon-host) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.addons-list--grid .addon-name-line strong { font-size: 1rem; }
+.addons-list--grid .addon-description { font-size: .81rem; color: #cfccdd; }
+.addons-list--grid .addon-host { order: -1; font-size: .72rem; }
+.addons-list--grid .addon-card-actions button { flex: 1; min-height: 36px; border-radius: 8px; }
+.addons-results [data-slot="table-container"] { overflow: visible; }
+.addons-table { table-layout: fixed; font-size: .8rem; color: #bfbccd; }
+.addons-table th { position: sticky; top: 0; z-index: 1; color: #d4cde9; background: #1a1923; }
+.addons-table :is(th, td) { padding-inline: 12px; white-space: normal; overflow-wrap: anywhere; }
+.addons-table :is(th, td):first-child { width: 32%; }
+.addons-table :is(th, td):nth-child(4) { width: 110px; }
+.addons-table :is(th, td):last-child { width: 236px; text-align: right; }
+.addons-table .addon-identity { width: 100%; gap: 12px; color: #f0eef7; }
+.addons-table .addon-name-line strong { font-size: .875rem; }
+.addons-table :is(.addon-logo, .addon-logo-wrap) { width: 32px; height: 32px; border-radius: 7px; }
+.addons-table .addon-card-actions { justify-content: flex-end; }
+.addons-table .addon-card-actions button { flex: none; min-height: 32px; border-radius: 8px; font-size: .8rem; }
+@container (max-width: 1150px) {
+  .addons-list--grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+@container (max-width: 860px) {
+  .addons-list--grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .addons-table :is(th, td):nth-child(2), .addons-table :is(th, td):nth-child(3) { display: none; }
+  .addons-table :is(th, td):first-child { width: auto; }
+}
+@container (max-width: 576px) {
+  .addons-list--grid { grid-template-columns: minmax(0, 1fr); }
+  .addons-table :is(th, td) { padding: 8px 4px; }
+  .addons-table :is(th, td):last-child { width: 110px; }
+  .addons-table :is(th, td):nth-child(4) { display: none; }
+  .addons-table .addon-card-actions { flex-direction: column; align-items: stretch; gap: 4px; }
+  .addons-table .addon-name-line small { display: none; }
+  .addons-table .addon-identity { gap: 6px; }
+}
+@media (max-width: 760px) {
+  .addons-heading, .addons-toolbar { gap: 8px; padding-block: 8px; }
+  .addons-toolbar-actions { gap: 6px; }
+  .addons-toolbar-actions button { font-size: .76rem; min-height: 34px; padding-inline: 8px; }
+  .addons-filters .addons-search { flex: 1 1 180px; }
+  .addons-filters .addons-views { flex: none; }
+  .addons-filters [data-slot="select-trigger"] { flex: 1; }
+  .addons-toolbar [data-slot="tabs-trigger"] { font-size: .78rem; }
+}
+@media (max-height: 620px) {
+  .addons-page { min-height: 420px; }
+  .addons-heading { padding-block: 4px; }
+  .addons-heading h1 { font-size: 1rem; }
+  .addons-heading p { display: none; }
 }
 
 @media (prefers-reduced-motion: reduce) {

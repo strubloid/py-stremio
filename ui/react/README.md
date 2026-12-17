@@ -38,6 +38,10 @@ process tree on Windows. A port collision is surfaced in that service's log; cho
 port in the root `.env` and restart it. Set `PY_STREMIO_API_BIN` when the API executable is
 outside the project environment or `PATH`.
 
+For visible troubleshooting output, run `npm run start-b` and `npm run start-f` from the
+repository root in separate terminals. These foreground commands enable backend debug logs
+and Vite debug output; press Ctrl+C in each terminal to stop its process.
+
 ## Build and checks
 
 ```bash

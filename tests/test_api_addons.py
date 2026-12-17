@@ -30,7 +30,7 @@ def test_removing_failed_addon_excludes_it_from_future_manager_searches(tmp_path
 
         assert all(_addon_url(addon) != addon_url.removesuffix("/manifest.json") for addon in create_addon_manager().addons)
         listed = client.get("/api/addons/installed", headers={"Authorization": "Bearer test-token"}).json()["addons"]
-        assert all(addon["url"] != addon_url for addon in listed)
+        assert all(addon["url"] != addon_url or not addon['enabled'] for addon in listed)
 
     close_connection()
 

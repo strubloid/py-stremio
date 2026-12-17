@@ -860,6 +860,31 @@ def test_spotlight_returns_recent_series_episodes_and_movies(tmp_path, monkeypat
     close_connection()
 
 
+def test_real_debrid_key_comparison_does_not_replace_or_return_key(tmp_path, monkeypatch):
+    from py_stremio.components.configs.app_settings import settings
+
+    monkeypatch.setenv('PY_STREMIO_DB', str(tmp_path / 'check-key.sqlite'))
+    monkeypatch.setenv('PY_STREMIO_API_TOKEN', 'test-token')
+    monkeypatch.setenv('REAL_DEBRID_API_KEY', '')
+    monkeypatch.setattr(settings, 'REAL_DEBRID_API_KEY', None)
+    close_connection()
+    headers = {'Authorization': 'Bearer test-token'}
+    path = '/api/settings/real-debrid/compare'
+    with TestClient(app) as client:
+        assert client.post(path, json={'key': 'test'}).status_code == 401
+        assert client.post(path, headers=headers, json={'key': 'test'}).status_code == 409
+        saved = client.put('/api/settings', headers=headers, json={'real_debrid_api_key': 'test-key-1234'})
+        assert saved.json()['real_debrid_suffix'] == '1234'
+        for key, matches in [('other-key-1234', False), ('test-key-1234', True)]:
+            response = client.post(path, headers=headers, json={'key': key})
+            assert response.json() == {'matches': matches}
+        assert settings.REAL_DEBRID_API_KEY == 'test-key-1234'
+        assert 'test-key-1234' not in client.get('/api/settings', headers=headers).text
+        cleared = client.put('/api/settings', headers=headers, json={'clear_secrets': ['real_debrid']})
+        assert cleared.json()['real_debrid_suffix'] is None
+    close_connection()
+
+
 def test_settings_api_persists_preferences_but_never_returns_secret_values(tmp_path, monkeypatch):
     monkeypatch.setenv("PY_STREMIO_DB", str(tmp_path / "settings.sqlite"))
     monkeypatch.setenv("PY_STREMIO_API_TOKEN", "test-token")

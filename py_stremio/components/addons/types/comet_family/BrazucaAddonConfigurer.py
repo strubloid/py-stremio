@@ -8,7 +8,7 @@ from ..addon_url_configurer import AddonUrlConfigurer
 class BrazucaAddonConfigurer(AddonUrlConfigurer):
     """Inject RealDebrid into clean Brazuca Torrents URLs."""
 
-    host_match = "brazuca-torrents.baby-beamup.club"
+    host_match = "94c8cb9f702d-brazuca-torrents.baby-beamup.club"
 
     def normalize(self, url: str) -> str:
         parsed = urlparse(url.strip().rstrip("/").removesuffix("/manifest.json"))

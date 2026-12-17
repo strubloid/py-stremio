@@ -1,10 +1,64 @@
 """Dashboard background jobs retain their progress output after completion."""
+import asyncio
 from types import SimpleNamespace
 
 from fastapi.testclient import TestClient
+from starlette.websockets import WebSocketDisconnect
 
 from py_stremio.api.main import app
 from py_stremio.storage.db import close_connection
+
+
+def test_progress_keepalive_stops_cleanly_after_client_disconnect(monkeypatch):
+    from py_stremio.api import main as api
+
+    monkeypatch.setenv("PY_STREMIO_API_TOKEN", "")
+
+    async def subscribe():
+        yield asyncio.Queue()
+
+    async def wait_until_timeout(awaitable, **_kwargs):
+        awaitable.close()
+        raise asyncio.TimeoutError
+
+    class DisconnectedWebSocket:
+        query_params = {}
+
+        async def accept(self):
+            pass
+
+        async def send_json(self, _message):
+            raise WebSocketDisconnect(code=1006)
+
+    monkeypatch.setattr(api.progress_hub, "subscribe", subscribe)
+    monkeypatch.setattr(api.asyncio, "wait_for", wait_until_timeout)
+
+    asyncio.run(api.progress(DisconnectedWebSocket()))
+
+
+def test_download_report_shows_why_a_folder_was_skipped(monkeypatch):
+    from py_stremio.api import main as api
+
+    job = {"output": []}
+    monkeypatch.setattr(api, "_active_jobs", {"download-quick": job})
+    monkeypatch.setattr(api.progress_hub, "publish", lambda _event: None)
+    report = SimpleNamespace(
+        total_downloaded=0,
+        total_failed=0,
+        skipped_folders=1,
+        folders=[{
+            "type": "series",
+            "path": "/library/Example Show/s08",
+            "skipped": True,
+            "reason": "setup returned no task",
+        }],
+    )
+
+    api._publish_download_report("download-quick", report)
+
+    messages = [line["message"] for line in job["output"]]
+    assert "Download report: 0 downloaded · 0 failed · 1 skipped" in messages
+    assert "↷ Skipped: Example Show s08 · setup returned no task" in messages
 
 
 def test_completed_library_update_returns_progress_lines(tmp_path, monkeypatch):
@@ -115,11 +169,16 @@ def test_dashboard_download_sends_progress_to_web_clients_without_terminal_ui(tm
     monkeypatch.setattr(api, "_completed_job_output", {})
     close_connection()
     observed = []
+    scanned_folder = object()
+
+    class Scanner:
+        def scan_only(self):
+            return [scanned_folder]
 
     class Downloader:
         def run(self, **kwargs):
             assert kwargs["terminal_output"] is False
-            assert kwargs["folders"] is None
+            assert kwargs["folders"] == [scanned_folder]
             event = {
                 "type": "bytes",
                 "title": "Below Deck",
@@ -147,7 +206,7 @@ def test_dashboard_download_sends_progress_to_web_clients_without_terminal_ui(tm
                 }],
             )
 
-    monkeypatch.setattr("py_stremio.app.AppService", lambda: SimpleNamespace(downloader=Downloader()))
+    monkeypatch.setattr("py_stremio.app.AppService", lambda: SimpleNamespace(scanner=Scanner(), downloader=Downloader()))
 
     try:
         with TestClient(app) as client:
@@ -158,6 +217,7 @@ def test_dashboard_download_sends_progress_to_web_clients_without_terminal_ui(tm
             assert observed[0]["downloaded"] == 65
             completed = next(run for run in api.jobs()["history"] if run["job"] == "download-quick")
             messages = [line["message"] for line in completed["output"]]
+            assert "Found 1 managed folder(s) to check for downloads" in messages
             assert "Download report: 1 downloaded · 0 failed · 0 skipped" in messages
             assert "✓ Downloaded: Below Deck s13 · Below Deck_s13e06.mkv" in messages
     finally:

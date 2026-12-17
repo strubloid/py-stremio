@@ -15,9 +15,13 @@ Usage::
 from __future__ import annotations
 
 import os
+import json
 import re
 import sys
+import threading
 import traceback
+from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
 
 from .error_category import ErrorCategory, normalize_error
@@ -35,13 +39,13 @@ _REDACT_PATH_PATTERNS: list[tuple[re.Pattern[str], str]] = [
 ]
 
 _PATH_REDACTIONS = [
-    (re.compile(r"/realdebrid/[^/]+", re.IGNORECASE), "***REDACTED***"),
-    (re.compile(r"/apikey/[^/]+", re.IGNORECASE), "***REDACTED***"),
-    (re.compile(r"/token/[^/]+", re.IGNORECASE), "***REDACTED***"),
-    (re.compile(r"/api_key/[^/]+", re.IGNORECASE), "***REDACTED***"),
-    (re.compile(r"/password/[^/]+", re.IGNORECASE), "***REDACTED***"),
+    (re.compile(r"(/realdebrid/)[^/?#]+", re.IGNORECASE), r"\1***REDACTED***"),
+    (re.compile(r"(/apikey/)[^/?#]+", re.IGNORECASE), r"\1***REDACTED***"),
+    (re.compile(r"(/token/)[^/?#]+", re.IGNORECASE), r"\1***REDACTED***"),
+    (re.compile(r"(/api_key/)[^/?#]+", re.IGNORECASE), r"\1***REDACTED***"),
+    (re.compile(r"(/password/)[^/?#]+", re.IGNORECASE), r"\1***REDACTED***"),
     # key=value in path segments (e.g. Torrentio path config)
-    (re.compile(r"(realdebrid|rd|apikey|api_key|token|key|password)=[^/&]+", re.IGNORECASE), r"\1=***REDACTED***"),
+    (re.compile(r"(realdebrid|rd|apikey|api_key|token|key|password)=[^/&?#]+", re.IGNORECASE), r"\1=***REDACTED***"),
 ]
 
 
@@ -90,6 +94,68 @@ def redact_url(url: str | None, max_length: int = 120) -> str:
     return redacted
 
 
+def error_log_path() -> Path:
+    """Resolve the persistent JSONL error report path."""
+    report_dir = os.environ.get("PY_STREMIO_REPORT_DIR")
+    if report_dir:
+        return Path(report_dir).expanduser() / "errors.jsonl"
+
+    for parent in Path(__file__).resolve().parents:
+        if (parent / "pyproject.toml").is_file():
+            return parent / "report" / "errors.jsonl"
+    return Path.cwd() / "report" / "errors.jsonl"
+
+
+def _redact_text(value: str) -> str:
+    secret_pattern = re.compile(
+        r"\b(apikey|api_key|token|realdebrid|rd|key|password)\s*([=:])\s*([^&\s,;\"']+)",
+        re.IGNORECASE,
+    )
+    value = secret_pattern.sub(r"\1\2***REDACTED***", value)
+    url_pattern = re.compile(r"https?://[^\s\"'<>]+", re.IGNORECASE)
+    return url_pattern.sub(
+        lambda match: redact_url(match.group(0), max_length=len(match.group(0)) + 64),
+        value,
+    )
+
+
+def _redact_diagnostic(value: Any) -> Any:
+    if isinstance(value, str):
+        return _redact_text(value)
+    if isinstance(value, dict):
+        return {str(key): _redact_diagnostic(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple, set)):
+        return [_redact_diagnostic(item) for item in value]
+    return value
+
+
+def install_uncaught_exception_hooks() -> None:
+    """Persist uncaught main-thread and worker-thread exceptions."""
+    if not getattr(sys.excepthook, "_py_stremio_error_hook", False):
+        previous_sys_hook = sys.excepthook
+
+        def _report_uncaught(exc_type, exception, tb):
+            if exception is not None and not issubclass(exc_type, (KeyboardInterrupt, SystemExit)):
+                _get_reporter().report(exception=exception, context="uncaught_exception")
+            previous_sys_hook(exc_type, exception, tb)
+
+        _report_uncaught._py_stremio_error_hook = True
+        sys.excepthook = _report_uncaught
+
+    previous_thread_hook = threading.excepthook
+    if getattr(previous_thread_hook, "_py_stremio_error_hook", False):
+        return
+
+    def _report_uncaught_thread(args):
+        if args.exc_value is not None and not isinstance(args.exc_value, (KeyboardInterrupt, SystemExit)):
+            thread_name = args.thread.name if args.thread else "unknown"
+            _get_reporter().report(exception=args.exc_value, context=f"uncaught_thread({thread_name})")
+        previous_thread_hook(args)
+
+    _report_uncaught_thread._py_stremio_error_hook = True
+    threading.excepthook = _report_uncaught_thread
+
+
 def _parse_addon_name(context: str) -> str:
     """Extract the addon name from a context string like ``try_addon(podnapisi)``.
 
@@ -117,12 +183,16 @@ class ErrorReporter:
     _debug: bool = False
     _summary: ErrorSummary
     _seen_tracebacks: set[str]
+    _persist_lock: threading.Lock
+    _persist_warning_printed: bool
 
     def __new__(cls) -> ErrorReporter:
         if cls._instance is None:
             obj = super().__new__(cls)
             obj._summary = ErrorSummary()
             obj._seen_tracebacks = set()
+            obj._persist_lock = threading.Lock()
+            obj._persist_warning_printed = False
             cls._instance = obj
         return cls._instance
 
@@ -164,8 +234,50 @@ class ErrorReporter:
             The ErrorCategory that was assigned.
         """
         category, metadata = normalize_error(exception, context=context, url=url)
+        self._persist_error(category, metadata, exception, context, url)
         self._add_error(category, metadata, exception, context, url)
         return category
+
+    def _persist_error(
+        self,
+        category: ErrorCategory,
+        metadata: dict[str, Any],
+        exception: BaseException,
+        context: str,
+        url: str | None,
+    ) -> None:
+        path = error_log_path()
+        record = {
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "category": category.value,
+            "context": _redact_text(context),
+            "exception_type": type(exception).__name__,
+            "message": _redact_text(str(exception)),
+            "url": redact_url(url, max_length=len(url or "") + 64) if url else None,
+            "metadata": _redact_diagnostic(metadata),
+            "traceback": _redact_text("".join(
+                traceback.format_exception(type(exception), exception, exception.__traceback__)
+            )),
+        }
+        encoded = (json.dumps(record, ensure_ascii=False, default=str) + "\n").encode("utf-8")
+        try:
+            path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            with self._persist_lock:
+                descriptor = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+                try:
+                    offset = 0
+                    while offset < len(encoded):
+                        offset += os.write(descriptor, encoded[offset:])
+                finally:
+                    os.close(descriptor)
+        except OSError as exc:
+            with self._persist_lock:
+                if not self._persist_warning_printed:
+                    self._persist_warning_printed = True
+                    print(
+                        f"[py-stremio] could not append error report {path}: {_redact_text(str(exc))}",
+                        file=sys.stderr,
+                    )
 
     def _add_error(
         self,
@@ -204,6 +316,13 @@ class ErrorReporter:
             self._summary.total_count += 1  # <-- FIX: was missing
             if url:
                 self._summary.entries[key].metadata["url"] = redact_url(url)
+
+        if self.is_debug() and key not in self._seen_tracebacks:
+            self._seen_tracebacks.add(key)
+            detail = _redact_text("".join(
+                traceback.format_exception(type(exception), exception, exception.__traceback__)
+            ))
+            print(f"[py-stremio] {category.value}: {_redact_text(context)}\n{detail}", file=sys.stderr, flush=True)
 
     def summary(self) -> ErrorSummary:
         """Return the current aggregated error summary."""
@@ -244,7 +363,7 @@ class ErrorReporter:
                 addon_info = f"  |  pods: {names}"
             print(f"  {label} — {reason}{addon_info}", file=sys.stderr)
             # In debug mode, print the full traceback once per category
-            if show_debug and entry.traceback:
+            if show_debug and entry.traceback and entry.category.value not in self._seen_tracebacks:
                 for line in entry.traceback.rstrip("\n").split("\n"):
                     print(f"    {line}", file=sys.stderr)
 

@@ -1,6 +1,7 @@
 """Addon manager construction helpers."""
+from hashlib import sha256
 from pathlib import Path
-from urllib.parse import unquote, urlparse
+from urllib.parse import urlsplit
 
 from py_stremio.components.configs.app_settings import settings
 from .base import UrlAddon
@@ -79,6 +80,7 @@ from .types.builtin_addons import (
 from .manager import AddonManager, _addon_url
 from .models import StreamInfo
 from .paths import custom_addons_path, stremio_addons_path, stremio_imports_path
+from .stremio_directory import directory, manifest_url, supports_stream
 
 
 def load_addons_from_file(filepath: str | Path | None = None) -> list[str]:
@@ -86,14 +88,15 @@ def load_addons_from_file(filepath: str | Path | None = None) -> list[str]:
     filepath = filepath or custom_addons_path()
     try:
         with open(filepath, "r") as f:
-            return [unquote(line.strip()) for line in f if line.strip() and not line.startswith("#")]
+            return [line.strip().split(' #', 1)[0].strip() for line in f
+                    if line.strip() and not line.lstrip().startswith('#')]
     except FileNotFoundError:
         return []
 
 
 def _addon_identity(url: str) -> str:
     """Return a dedupe identity for base URLs and final manifest URLs."""
-    return unquote(url.strip()).rstrip("/").removesuffix("/manifest.json")
+    return manifest_url(url)
 
 
 def load_addon_urls() -> list[str]:
@@ -214,151 +217,88 @@ def _register_builtin_addons(manager: AddonManager) -> None:
     manager.register(ConsumetAddon())
 
 
-def _is_covered_by_builtin(url: str, manager: AddonManager) -> bool:
-    """Check if a URL from addons/addons.txt is already covered by a built-in addon.
-
-    Uses host (netloc) comparison so that Torrentio variants etc. loaded
-    from file are skipped in favour of the built-in class, which handles
-    RD key injection correctly.
-    """
-    url_clean = url.rstrip("/").replace("/manifest.json", "")
-    parsed = urlparse(url_clean)
-
-    for addon in manager.addons:
-        addon_clean = addon.get_url(None).rstrip("/")
-        addon_parsed = urlparse(addon_clean)
-        if parsed.netloc == addon_parsed.netloc:
-            return True
-    return False
-
-
-def _apply_api_key(manager: AddonManager, api_key: str | None) -> None:
-    for addon in manager.addons:
-        addon.api_key = api_key
-
-
-def _remove_disabled_addons(manager: AddonManager) -> None:
-    """Keep explicitly removed addon URLs out of all future searches."""
-    from py_stremio.components.stremio.stremio_url import normalize_manifest_url
+def stremio_sources(*, include_available: bool = False) -> list[dict]:
+    """Merge by transport, since one host or manifest ID can have several configurations."""
+    from .management import list_installed
+    from .experimental import load_experimental_urls
+    from .official_addons import list_official_addons
     from py_stremio.storage.catalog import get_disabled_addon_urls
-    from py_stremio.components.addons.official_addons import list_official_addons
+    from py_stremio.storage.db import init_db
 
-    try:
-        disabled = {normalize_manifest_url(url) for url in get_disabled_addon_urls()}
-        from py_stremio.components.addons.management import list_installed
+    init_db()
+    catalog = directory()
+    disabled = {manifest_url(url) for url in get_disabled_addon_urls()}
+    official = {manifest_url(d['transport_url']): d for d in list_official_addons()}
+    saved = {manifest_url(d['transport_url']): d for d in list_installed()}
+    adapters = AddonManager()
+    _register_builtin_addons(adapters)
+    providers = {}
+    for provider in adapters.addons:
+        clean = provider.base_url if isinstance(provider, HDHubAddon) else _addon_url(provider)
+        providers.setdefault(manifest_url(clean), provider)
+    imported = {manifest_url(url) for url in load_stremio_import_urls()}
+    urls = dict.fromkeys([*official, *saved, *providers, *map(manifest_url, load_addon_urls()), *sorted(imported)])
+    installed = set(urls)
+    experimental = set(map(manifest_url, load_experimental_urls())) - installed
+    urls.update(dict.fromkeys(sorted(experimental)))
+    if include_available:
+        urls.update(dict.fromkeys(catalog))
 
-        installed = {normalize_manifest_url(item["transport_url"]) for item in list_installed()}
-        disabled.update(
-            normalize_manifest_url(item["transport_url"])
-            for item in list_official_addons()
-            if not item["installed"] or not item["enabled"]
-        )
-    except Exception:
-        return
-    if disabled:
-        manager.addons = [
-            addon for addon in manager.addons
-            if normalize_manifest_url(_addon_url(addon)) not in disabled
-            or normalize_manifest_url(_addon_url(addon)) in installed
-        ]
+    sources = []
+    for url in urls:
+        parts = urlsplit(url)
+        if not parts.hostname or parts.scheme not in ('http', 'https') or parts.username is not None:
+            continue
+        base = official.get(url, {})
+        record = saved.get(url, {}) if not base else {}
+        provider = providers.get(url) or UrlAddon(url)
+        manifest = base.get('manifest') or record.get('manifest') or catalog.get(url)
+        key = sha256(url.encode()).hexdigest()[:32]
+        if not manifest:
+            manifest = {
+                'id': f'stremio.{key}', 'name': provider.name, 'types': ['movie', 'series'],
+                'resources': ['stream'], 'behaviorHints': {'configurationRequired': False, 'configurable': False},
+            }
+        if not provider.enabled and not record:
+            manifest = {**manifest, 'behaviorHints': {'configurable': True, 'configurationRequired': True}}
+        is_installed = base.get('installed', url in installed or url in experimental)
+        enabled = is_installed and base.get('enabled', url not in disabled)
+        provider.transport_url = url
+        provider.manifest = manifest
+        provider.name = manifest['name']
+        provider.enabled = enabled
+        if isinstance(provider, UrlAddon) and url not in official and (parts.query or parts.path != '/manifest.json'):
+            provider.source_ref = f'stremio:{key}'
+        else:
+            provider.source_ref = url.removesuffix('/manifest.json')
+        if parts.scheme == 'https' and (not provider.source_ref.startswith('stremio:') or url in providers):
+            provider.api_key = settings.REAL_DEBRID_API_KEY
+        sources.append({
+            'instance_id': f"stremio:{base['id']}" if base else record.get('instance_id', key),
+            'transport_url': url, 'manifest': manifest, 'provider': provider,
+            'official': bool(base), 'managed': bool(record),
+            'public': url in catalog or bool(base), 'protected': base.get('protected', False),
+            'removable': base.get('removable', bool(record)), 'runtime_note': base.get('runtime_note'),
+            'installed': is_installed, 'enabled': enabled, 'experimental': url in experimental,
+        })
+    return sources
 
 
 def create_addon_manager() -> AddonManager:
-    """Create and configure addon manager with all available addons.
-
-    Strategy:
-      1. Always register built-in addons (Torrentio, MediaFusion, Comet,
-         etc.) — they handle RD key injection in their own get_url().
-      2. Supplement with addons from addons/stremio.txt and addons/addons.txt
-         already covered by built-ins.
-      3. Apply the RD key from settings to every addon.
-    """
-    api_key = settings.REAL_DEBRID_API_KEY
     manager = AddonManager()
-
-    # 1. Always register built-in addons (correct RD injection)
-    _register_builtin_addons(manager)
-
-    # 2. Supplement with file addons, skipping duplicates by host
-    addon_urls = load_addon_urls()
-    if addon_urls:
-        skipped = 0
-        for url in addon_urls:
-            if _is_covered_by_builtin(url, manager):
-                skipped += 1
-                continue
-            try:
-                addon = UrlAddon(url)
-                addon.api_key = api_key
-                manager.register(addon)
-            except Exception as exc:
-                from py_stremio.components.errors.error_logger import log_error
-
-                log_error("load_addon_from_file", exc, url)
-        file_total = len(addon_urls) - skipped
-        if file_total:
-            print(f"    Loaded {file_total} addon(s) from addon file(s)"
-                  f" ({skipped} skipped, covered by built-in)")
-        else:
-            print(f"    All {skipped} addon(s) from addon file(s) covered by built-ins — skipped")
-
-    # 3. Apply the RD key to all addons
-    _apply_api_key(manager, api_key)
-    from py_stremio.components.addons.management import list_installed
-    from py_stremio.components.addons.official_addons import list_official_addons
-
-    registered_urls = {_addon_url(addon) for addon in manager.addons}
-    for descriptor in list_installed():
-        url = descriptor["transport_url"]
-        resources = descriptor["manifest"].get("resources", [])
-        supports_streams = any(
-            resource == "stream" if isinstance(resource, str) else isinstance(resource, dict) and resource.get("name") == "stream"
-            for resource in resources
-        )
-        if supports_streams and url not in registered_urls:
-            manager.register(UrlAddon(url))
-            registered_urls.add(url)
-    registered_identities = {_addon_identity(url) for url in registered_urls}
-    for descriptor in list_official_addons():
-        if descriptor["id"] == "local-files" or not descriptor["installed"] or not descriptor["enabled"]:
-            continue
-        resources = descriptor["manifest"].get("resources", [])
-        supports_streams = any(
-            resource == "stream" if isinstance(resource, str) else isinstance(resource, dict) and resource.get("name") == "stream"
-            for resource in resources
-        )
-        url = descriptor["transport_url"]
-        identity = _addon_identity(url)
-        if supports_streams and identity not in registered_identities:
-            manager.register(UrlAddon(url))
-            registered_identities.add(identity)
-    for url in load_stremio_import_urls():
-        addon = UrlAddon(url)
-        addon.api_key = api_key
-        identity = addon.get_url(None).rstrip("/").removesuffix("/manifest.json")
-        if identity not in registered_identities:
-            manager.register(addon)
-            registered_identities.add(identity)
-    _remove_disabled_addons(manager)
+    for source in stremio_sources():
+        source['provider'].experimental = source['experimental']
+        if source['enabled'] and source['instance_id'] != 'stremio:local-files' and supports_stream(source['manifest']):
+            manager.register(source['provider'])
     return manager
 
 
 def create_addon_manager_from_urls(urls: list[str]) -> AddonManager:
-    """Create addon manager from specific URLs."""
-    manager = AddonManager()
-    api_key = settings.REAL_DEBRID_API_KEY
-
-    for url in urls:
-        try:
-            addon = UrlAddon(url)
-            addon.api_key = api_key
-            manager.register(addon)
-        except Exception as exc:
-            from py_stremio.components.errors.error_logger import log_error
-
-            log_error("create_manager_from_urls", exc, url)
-
-    _remove_disabled_addons(manager)
+    """A cached or selected provider must still be installed and enabled."""
+    manager = create_addon_manager()
+    active = {_addon_url(addon): addon for addon in manager.addons}
+    requested = dict.fromkeys(url.rstrip('/').removesuffix('/manifest.json') for url in urls)
+    manager.addons = [active[url] for url in requested if url in active]
     return manager
 
 

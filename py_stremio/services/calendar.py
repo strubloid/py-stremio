@@ -14,7 +14,6 @@ from py_stremio.storage.db import fetchall, fetchone, init_db, transaction
 
 
 CALENDAR_REFRESH_HOURS = 12
-CALENDAR_RELEASE_GRACE_HOURS = 24
 CALENDAR_CLAIM_LEASE_MINUTES = 180
 _refresh_locks_guard = threading.Lock()
 _refresh_locks: dict[int, threading.Lock] = {}
@@ -161,7 +160,6 @@ def _sanitize_error(message: object) -> str:
 def update_calendar_downloads(
     *,
     force_refresh: bool = True,
-    grace_hours: float | None = None,
     max_items: int = 100,
     progress_callback=None,
 ) -> dict[str, int]:
@@ -174,10 +172,8 @@ def update_calendar_downloads(
     from py_stremio.utils.cancellation import shutdown_requested
 
     refresh = refresh_calendar(force=force_refresh)
-    if grace_hours is None:
-        grace_hours = settings.CALENDAR_RELEASE_GRACE_HOURS
     now = datetime.now(timezone.utc)
-    cutoff = now - timedelta(hours=max(0.0, grace_hours))
+    cutoff = now
     root = settings.ROOT_FOLDER.resolve()
     downloaded_states = fetchall(
         """SELECT series_id, season, episode, file_rel_path FROM episode_download_state
@@ -497,12 +493,11 @@ def get_calendar_month(year: int, month: int) -> dict:
         event = dict(row)
         status = event.pop("execution_status")
         released_at = _parse_release(event["release_at"])
-        grace = timedelta(hours=max(0.0, settings.CALENDAR_RELEASE_GRACE_HOURS))
         if status == "downloaded":
             display_status = "downloaded"
         elif status in {"downloading", "queued"}:
             display_status = status
-        elif released_at + grace > now:
+        elif released_at > now:
             display_status = "upcoming"
         elif status in {"failed", "needs_review", "unavailable"}:
             display_status = status

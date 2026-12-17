@@ -3,6 +3,7 @@ import { KeyRound, Save, Settings2 } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
@@ -23,6 +24,7 @@ export type SettingsValues = {
   root_folder: string
   storage_backend: string
   secrets_configured: Record<SecretName, boolean>
+  real_debrid_suffix?: string | null
 }
 
 export type SettingsUpdate = {
@@ -43,14 +45,15 @@ export type SettingsUpdate = {
 }
 
 type Props = {
+  token: string
   settings: SettingsValues
   saving: boolean
   savingLayout: boolean
-  onSave: (values: SettingsUpdate) => void
+  onSave: (values: SettingsUpdate) => Promise<boolean>
   onLayoutChange: (layout: LibraryLayout) => Promise<boolean>
 }
 
-export function SettingsPage({ settings, saving, savingLayout, onSave, onLayoutChange }: Props) {
+export function SettingsPage({ token, settings, saving, savingLayout, onSave, onLayoutChange }: Props) {
   const [threads, setThreads] = useState(String(settings.download_threads))
   const [speed, setSpeed] = useState(String(settings.internet_speed_limit))
   const [audioLanguage, setAudioLanguage] = useState(settings.preferred_audio_language || 'english')
@@ -61,6 +64,30 @@ export function SettingsPage({ settings, saving, savingLayout, onSave, onLayoutC
   const [layout, setLayout] = useState<LibraryLayout>(settings.library_layout)
   const [secrets, setSecrets] = useState<Partial<Record<SecretName, string>>>({})
   const [clearSecrets, setClearSecrets] = useState<SecretName[]>([])
+  const [comparing, setComparing] = useState(false)
+  const [candidate, setCandidate] = useState('')
+  const [checking, setChecking] = useState(false)
+  const [comparison, setComparison] = useState('')
+
+  const compareKey = async () => {
+    setChecking(true)
+    setComparison('')
+    const headers = new Headers({ 'Content-Type': 'application/json' })
+    if (token) headers.set('Authorization', `Bearer ${token}`)
+    try {
+      const response = await fetch('/api/settings/real-debrid/compare', {
+        method: 'POST', headers, body: JSON.stringify({ key: candidate }),
+      })
+      if (!response.ok) throw new Error()
+      const result: { matches: boolean } = await response.json()
+      setComparison(result.matches ? 'Exact match with the active key.' : 'This key differs from the active key.')
+    } catch {
+      setComparison('Could not compare keys. Refresh Settings and try again.')
+    } finally {
+      setCandidate('')
+      setChecking(false)
+    }
+  }
 
   const secretFields: { name: SecretName; label: string; placeholder: string }[] = [
     { name: 'real_debrid', label: 'Real-Debrid API key', placeholder: 'Enter a key to set or replace it' },
@@ -70,7 +97,7 @@ export function SettingsPage({ settings, saving, savingLayout, onSave, onLayoutC
     { name: 'torrent_proxy', label: 'Torrent proxy URL', placeholder: 'http://127.0.0.1:11470' },
   ]
 
-  const submit = () => {
+  const submit = async () => {
     const update: SettingsUpdate = {
       download_threads: Number(threads),
       internet_speed_limit: Number(speed),
@@ -86,7 +113,10 @@ export function SettingsPage({ settings, saving, savingLayout, onSave, onLayoutC
     if (secrets.alldebrid) update.alldebrid_api_key = secrets.alldebrid
     if (secrets.hdhub) update.hdhub_debrid_key = secrets.hdhub
     if (secrets.torrent_proxy) update.torrent_proxy_url = secrets.torrent_proxy
-    onSave(update)
+    if (await onSave(update)) {
+      setSecrets({})
+      setClearSecrets([])
+    }
   }
 
   return <section className="settings-page">
@@ -128,10 +158,16 @@ export function SettingsPage({ settings, saving, savingLayout, onSave, onLayoutC
           {secretFields.map((field) => {
             const isClearing = clearSecrets.includes(field.name)
             const configured = settings.secrets_configured[field.name] && !isClearing
-            return <label className="settings-field-wide secret-field" key={field.name}>
-              <span>{field.label}<Badge variant={configured ? 'outline' : 'secondary'}>{configured ? 'Configured' : isClearing ? 'Will remove' : 'Not configured'}</Badge></span>
+            return <div className="settings-field-wide secret-field" key={field.name}>
+              <span><label htmlFor={`service-${field.name}`}>{field.label}</label><Badge variant={configured ? 'outline' : 'secondary'}>{configured ? 'Configured' : isClearing ? 'Will remove' : 'Not configured'}</Badge></span>
+              {field.name === 'real_debrid' && configured && <div className="secret-input-row items-center justify-between">
+                <small>Active key: ••••••••{settings.real_debrid_suffix}</small>
+                <Button variant="outline" size="sm" disabled={saving} onClick={() => setComparing(true)}>Compare key</Button>
+              </div>}
               <div className="secret-input-row">
                 <Input
+                  id={`service-${field.name}`}
+                  disabled={saving}
                   type="password"
                   autoComplete="new-password"
                   value={secrets[field.name] ?? ''}
@@ -141,14 +177,22 @@ export function SettingsPage({ settings, saving, savingLayout, onSave, onLayoutC
                     setClearSecrets((current) => current.filter((item) => item !== field.name))
                   }}
                 />
-                {settings.secrets_configured[field.name] && <Button type="button" variant="ghost" size="sm" onClick={() => {
+                {settings.secrets_configured[field.name] && <Button type="button" variant="ghost" size="sm" disabled={saving} onClick={() => {
                   setSecrets((current) => ({ ...current, [field.name]: '' }))
                   setClearSecrets((current) => isClearing ? current.filter((item) => item !== field.name) : [...current, field.name])
                 }}>{isClearing ? 'Undo' : 'Remove'}</Button>}
               </div>
-            </label>
+            </div>
           })}
-          <div className="secret-note settings-field-wide">Keys are masked, stored in the owner-only local catalog, and never returned to the page. Environment variables remain supported and take effect when the API starts.</div>
+          <div className="secret-note settings-field-wide">Only the last four characters of the active Real-Debrid key are shown. Add-ons configured with their own links may use a different key.</div>
+          <Dialog open={comparing} onOpenChange={open => { if (!checking) { setComparing(open); setCandidate(''); setComparison('') } }}>
+            <DialogContent>
+              <DialogHeader><DialogTitle>Compare Real-Debrid key</DialogTitle><DialogDescription>Paste your key to check it against the one py-stremio uses. This won’t change your settings.</DialogDescription></DialogHeader>
+              <Input aria-label="Key to compare" type="password" autoComplete="new-password" disabled={checking} value={candidate} onChange={event => { setCandidate(event.target.value); setComparison('') }} />
+              <div role="status">{comparison}</div>
+              <DialogFooter><Button disabled={checking || !candidate} onClick={compareKey}>{checking ? 'Checking…' : 'Check for match'}</Button></DialogFooter>
+            </DialogContent>
+          </Dialog>
           <div className="settings-save settings-field-wide"><Button variant="outline" onClick={submit} disabled={saving}><Save data-icon="inline-start" size={16} />{saving ? 'Applying…' : 'Apply service settings'}</Button></div>
         </CardContent>
       </Card>

@@ -18,10 +18,21 @@ def _addon_url(addon: BaseAddon) -> str:
     URLs are only for requests; persisted server caches must stay clean so the
     key continues to live in .env only.
     """
+    ref = getattr(addon, 'source_ref', None)
+    if isinstance(ref, str) and ref:
+        return ref
     try:
         return addon.get_url(None)
     except TypeError:
         return addon.get_url()
+
+
+def video_providers(addons: list[BaseAddon], kind: str, video_id: str) -> list[BaseAddon]:
+    from .stremio_directory import supports_stream
+
+    return [addon for addon in addons
+            if not isinstance(getattr(addon, 'manifest', None), dict)
+            or supports_stream(addon.manifest, kind, video_id)]
 
 
 class AddonManager:
@@ -42,7 +53,7 @@ class AddonManager:
 
     def search_all(self, type_: str, id_: str, max_addons: int = 3) -> list[StreamInfo]:
         """Search registered addons for streams (stops at first success)."""
-        for addon in self.addons[:max_addons]:
+        for addon in video_providers(self.addons, type_, id_)[:max_addons]:
             chunks = self._try_addon(addon, type_, id_)
             if chunks:
                 return chunks
@@ -62,10 +73,11 @@ class AddonManager:
         ``make_progress_printer``) instead of the old "Searching addons
         (X/Y)" spinner that used to be printed directly to stdout.
         """
-        if not self.addons:
+        providers = video_providers(self.addons, type_, id_)
+        if not providers:
             return [], []
 
-        total = len(self.addons)
+        total = len(providers)
         done_count = 0
 
         working_addon_urls: list[str] = []
@@ -75,7 +87,7 @@ class AddonManager:
         executor = ThreadPoolExecutor(max_workers=SEARCH_CONCURRENCY)
         futures = {}
         # Stagger addon submission to avoid burst rate limits
-        for i, addon in enumerate(self.addons):
+        for i, addon in enumerate(providers):
             if i > 0 and i % 3 == 0:
                 import time
                 time.sleep(0.3)
@@ -132,7 +144,8 @@ class AddonManager:
         Unlike the bulk downloader search, interactive lookups start their
         bounded worker pool without stagger delays and expose partial results.
         """
-        if not self.addons:
+        providers = video_providers(self.addons, type_, id_)
+        if not providers:
             return [], []
 
         all_streams: list[StreamInfo] = []
@@ -149,9 +162,9 @@ class AddonManager:
                 report_error(context=f"try_addon({addon.name})", exception=exc, url=f"{type_}/{id_}")
                 return [], "error"
 
-        executor = ThreadPoolExecutor(max_workers=min(len(self.addons), INTERACTIVE_SEARCH_CONCURRENCY))
+        executor = ThreadPoolExecutor(max_workers=min(len(providers), INTERACTIVE_SEARCH_CONCURRENCY))
         try:
-            for addon in self.addons:
+            for addon in providers:
                 futures[executor.submit(_try_addon, addon)] = addon
 
             for future in as_completed(futures):
@@ -171,7 +184,7 @@ class AddonManager:
                 if streams and addon_url and addon_url not in working_addon_urls:
                     working_addon_urls.append(addon_url)
                 try:
-                    on_result(addon, streams, done_count, len(self.addons), status)
+                    on_result(addon, streams, done_count, len(providers), status)
                 except Exception:
                     pass
         except KeyboardInterrupt:

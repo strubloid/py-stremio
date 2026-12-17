@@ -492,9 +492,10 @@ class TestCreateAddonManager:
         from py_stremio.components.addons.factory import create_addon_manager
 
         manager = create_addon_manager()
-        # Expect ~50 built-in addons (TvVoo, FrostStream added 2 more recently)
-        assert len(manager.addons) > 40
-        assert len(manager.addons) < 70
+        assert any(addon.name == 'Torrentio' for addon in manager.addons)
+        assert all(not addon.manifest['behaviorHints'].get('configurationRequired')
+                   for addon in manager.addons if 'behaviorHints' in addon.manifest)
+        assert len({addon.source_ref for addon in manager.addons}) == len(manager.addons)
 
     def test_create_addon_manager_dedup_skips_builtin_hosts(self, monkeypatch, tmp_path):
         """File addons with the same host as a built-in are skipped (dedup)."""

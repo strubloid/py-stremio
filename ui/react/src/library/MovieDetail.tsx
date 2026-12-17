@@ -1,8 +1,10 @@
+import { useState } from 'react'
 import { ArrowLeft, Eye, EyeOff, Film, RotateCcw } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Progress } from '@/components/ui/progress'
 import type { EpisodeHistory, LibraryEntry } from './types'
+import { SourcePicker } from './SourcePicker'
 
 type Props = {
   movie: LibraryEntry
@@ -11,10 +13,12 @@ type Props = {
   busy: boolean
   onBack: () => void
   onSetWatched: (watched: boolean) => void
-  onRedownload: () => void
+  token: string
+  onDownload: (addonUrl: string, replace: boolean) => void
 }
 
-export function MovieDetail({ movie, history, loading, busy, onBack, onSetWatched, onRedownload }: Props) {
+export function MovieDetail({ movie, history, loading, busy, onBack, onSetWatched, token, onDownload }: Props) {
+  const [picking, setPicking] = useState(false)
   const files = history?.files.filter((item) => !item.is_part) ?? []
   const file = files[0]
   const attempt = history?.attempts.find((item) => item.success === 1)
@@ -52,13 +56,16 @@ export function MovieDetail({ movie, history, loading, busy, onBack, onSetWatche
               {!loading && !file && <p className="episode-file-name">No completed video file is recorded for this title.</p>}
               <div className="selected-episode-actions">
                 <Button variant="outline" size="sm" onClick={() => onSetWatched(!watched)}>{watched ? <EyeOff data-icon="inline-start" size={14} /> : <Eye data-icon="inline-start" size={14} />}{watched ? 'Mark unwatched' : 'Mark watched'}</Button>
-                <Button size="sm" onClick={onRedownload} disabled={busy}><RotateCcw data-icon="inline-start" size={14} />{busy ? 'Queued…' : file ? 'Re-download' : 'Download'}</Button>
+                <Button size="sm" onClick={() => setPicking(true)} disabled={busy}><RotateCcw data-icon="inline-start" size={14} />{busy ? 'Queued…' : file ? 'Re-download' : 'Find a source'}</Button>
               </div>
             </div>
           </section>
         </section>
 
-        <aside className="series-episode-browser movie-file-browser" aria-label="Movie files">
+        {picking ? <aside className="series-episode-browser is-source-picker" aria-label="Movie sources">
+          <SourcePicker key={movie.id} url={`/api/library/movie/${movie.id}/sources/stream`} token={token} title={movie.title}
+            busy={busy} onBack={() => setPicking(false)} onDownload={url => onDownload(url, !!file)} />
+        </aside> : <aside className="series-episode-browser movie-file-browser" aria-label="Movie files">
           <div className="browser-topline"><span>FILES</span><Badge variant="outline">{files.length} {files.length === 1 ? 'file' : 'files'}</Badge></div>
           <p className="movie-browser-intro">Media stored in this movie folder</p>
           <div className="movie-browser-list">
@@ -68,7 +75,7 @@ export function MovieDetail({ movie, history, loading, busy, onBack, onSetWatche
               <Badge variant="outline">Downloaded</Badge>
             </article>) : <p className="browser-empty">No movie files are recorded yet.</p>}
           </div>
-        </aside>
+        </aside>}
       </div>
     </div>
   )

@@ -65,7 +65,6 @@ export function DownloadPage({ entries, events, jobOutput, running, busy, downlo
   const [sourceDrawerOpen, setSourceDrawerOpen] = useState(false)
   const [sourcePage, setSourcePage] = useState(0)
   const [selectedEpisode, setSelectedEpisode] = useState<number | null>(null)
-  const [selectedAddon, setSelectedAddon] = useState<string | null>(null)
   const [sources, setSources] = useState<SourceGroup[]>([])
   const [sourcesLoading, setSourcesLoading] = useState(false)
   const [sourcesError, setSourcesError] = useState<string | null>(null)
@@ -181,7 +180,7 @@ export function DownloadPage({ entries, events, jobOutput, running, busy, downlo
     onStart(job)
   }
 
-  const startSelectedItem = (addonUrl = selectedAddon ?? undefined) => {
+  const startSelectedItem = (addonUrl: string) => {
     if (!selected) return
     setSourceDrawerOpen(false)
     onStartItem({ kind: selected.kind, id: selected.id, title: selected.title }, addonUrl, selectedEpisode ?? undefined)
@@ -212,7 +211,6 @@ export function DownloadPage({ entries, events, jobOutput, running, busy, downlo
     if (!sourceDrawerOpen || selectedKind !== 'season' || selectedItemId == null) return
     if (selectedEpisode == null) {
       setSources([])
-      setSelectedAddon(null)
       setSourcesLoading(false)
       return
     }
@@ -232,7 +230,6 @@ export function DownloadPage({ entries, events, jobOutput, running, busy, downlo
     setActiveTab('queue')
     setSelectedId(`${item.kind}:${item.id}`)
     setSelectedEpisode(targetEpisode(item) ?? null)
-    setSelectedAddon(null)
     setSources([])
     setSourcesError(null)
     setSourceFilter('all')
@@ -243,7 +240,6 @@ export function DownloadPage({ entries, events, jobOutput, running, busy, downlo
   const selectQueueItem = (itemId: string, toggleSelection = true) => {
     setSelectedId(toggleSelection && selectedId === itemId ? null : itemId)
     setSelectedEpisode(null)
-    setSelectedAddon(null)
     setSources([])
     setSourcesError(null)
     setSourceFilter('all')
@@ -356,7 +352,9 @@ export function DownloadPage({ entries, events, jobOutput, running, busy, downlo
              {!sourcesError && sourceCount === 0 && <p className="download-source-empty">{sourceEmptyMessage}</p>}
               {sourceCount > 0 && <ScrollArea className="download-source-results" aria-label="Available source providers">
                 <div className="download-source-result-groups">{pageSources.map((source) => <section className="download-source-group" key={source.addon_url}>
-                  <div className="download-source-group-heading"><strong>{source.name}</strong><Badge variant="outline">{source.streams.length} {source.streams.length === 1 ? 'stream' : 'streams'}</Badge>{source.status === 'pending' && <small>Searching…</small>}</div>
+                  <div className="download-source-group-heading"><strong>{source.name}</strong><Badge variant="outline">{source.streams.length} {source.streams.length === 1 ? 'stream' : 'streams'}</Badge>
+                    <Button size="sm" aria-label={`Download from ${source.name}`} onClick={() => startSelectedItem(source.addon_url)} disabled={busy || running || !source.streams.length}><ArrowDownToLine />Download</Button>
+                  </div>
                   <ScrollArea className="download-source-group-streams" aria-label={`${source.name} streams`}>
                     <div className="download-source-stream-list">{source.streams.map((stream, index) => {
                       const streamDetails = [
@@ -366,7 +364,6 @@ export function DownloadPage({ entries, events, jobOutput, running, busy, downlo
                       ].filter(Boolean).join(' · ')
                       return <article className="download-source-stream" key={`${source.addon_url}-${index}`}>
                         <div><strong>{stream.quality}</strong><small>{stream.title}</small>{streamDetails && <small>{streamDetails}</small>}</div>
-                        <Button variant="outline" size="icon-sm" aria-label={`Download using ${source.name}: ${stream.quality}`} title={`Download using ${source.name}`} onClick={() => { setSelectedAddon(source.addon_url); startSelectedItem(source.addon_url) }} disabled={busy || running}><ArrowDownToLine /></Button>
                       </article>
                     })}</div>
                   </ScrollArea>

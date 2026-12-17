@@ -505,9 +505,11 @@ def upsert_addon(
     """Insert or update addon record. Returns addon_id."""
     now = datetime.now(timezone.utc).isoformat()
     with transaction() as conn:
-        row = conn.execute("SELECT id FROM addons WHERE url = ?", (url,)).fetchone()
+        row = conn.execute("SELECT id, status FROM addons WHERE url = ?", (url,)).fetchone()
         if row:
             aid = row["id"]
+            if row['status'] == 'disabled' and status in ('working', 'failed', 'untested'):
+                return aid
             if status == "working":
                 conn.execute(
                     "UPDATE addons SET status = ?, last_tested_at = ?, last_success_at = ?, downloads_completed = downloads_completed + ? WHERE id = ?",

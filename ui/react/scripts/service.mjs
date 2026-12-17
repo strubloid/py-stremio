@@ -65,7 +65,33 @@ const stop = (name) => {
   unlinkSync(file)
 }
 
-if (action === 'stop') {
+if (action === 'run' && specs[service]) {
+  const spec = specs[service]
+  const childEnv = {
+    ...env,
+    PYTHONPATH: [repositoryRoot, env.PYTHONPATH].filter(Boolean).join(delimiter),
+  }
+  const args = service === 'frontend' ? [...spec.args, '--debug'] : spec.args
+  if (service === 'backend') {
+    childEnv.PY_STREMIO_API_RELOAD ??= 'true'
+    childEnv.PY_STREMIO_DEBUG = 'true'
+    childEnv.PY_STREMIO_API_LOG_LEVEL = 'debug'
+    childEnv.PYTHONUNBUFFERED = '1'
+  }
+  console.log(`${service}: running in foreground with ${service === 'frontend' ? 'Vite debug' : 'Python and API debug'} output. Press Ctrl+C to stop.`)
+  const child = spawn(spec.command, args, {
+    cwd: spec.cwd,
+    stdio: 'inherit',
+    env: childEnv,
+  })
+  child.once('error', (error) => {
+    console.error(`${service}: failed to start: ${error.message}`)
+    process.exitCode = 1
+  })
+  child.once('exit', (code, signal) => {
+    process.exitCode = signal ? 1 : (code ?? 1)
+  })
+} else if (action === 'stop') {
   const names = service === 'all' ? ['frontend', 'backend'] : [service]
   for (const name of names) {
     if (!specs[name]) throw new Error(`Unknown service: ${name}`)
@@ -113,5 +139,5 @@ if (action === 'stop') {
     console.log(`${service}: started as process ${child.pid} on port ${spec.port}. Log: ${logPath}`)
   }
 } else {
-  throw new Error('Usage: node scripts/service.mjs <start|stop> <backend|frontend|all>')
+  throw new Error('Usage: node scripts/service.mjs <run|start|stop> <backend|frontend|all>')
 }

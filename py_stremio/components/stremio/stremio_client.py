@@ -12,10 +12,6 @@ from py_stremio.components.addons.addon_search_service import (
     search_remaining_addons_for_streams,
     search_working_addons_for_streams,
 )
-from py_stremio.components.addons.experimental import (
-    ExperimentalAddonManager,
-    load_experimental_urls,
-)
 from py_stremio.components.stremio.stremio_ids import build_stremio_id
 from py_stremio.components.stremio.stremio_metadata import get_imdb_id, get_series_imdb_id
 from py_stremio.components.download.stream_download import (
@@ -653,14 +649,19 @@ def _try_experimental_addons(
     if not experimental_urls:
         return {"success": False, "error": "No experimental addons", "working_urls": []}
 
-    mgr = ExperimentalAddonManager(experimental_urls)
-    stremio_id = build_stremio_id(None, title, season, episode)
+    from py_stremio.components.addons.factory import create_addon_manager
+    from py_stremio.components.addons.stremio_directory import manifest_url
+
+    requested = {manifest_url(url) for url in experimental_urls}
+    mgr = create_addon_manager()
+    mgr.addons = [addon for addon in mgr.addons if addon.experimental and addon.transport_url in requested]
+    stremio_id = build_stremio_id(imdb_id, title, season, episode)
     if not stremio_id:
         return {"success": False, "error": "Could not build Stremio ID", "working_urls": []}
 
     type_ = "series" if season is not None else "movie"
 
-    streams, exp_working_urls = mgr.search(type_, stremio_id)
+    streams, exp_working_urls = mgr.search_all_addons_and_collect_working(type_, stremio_id)
     if stage_tracker:
         stage_tracker.experimental_done(len(experimental_urls))
     if not streams:

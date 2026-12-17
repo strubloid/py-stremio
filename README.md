@@ -138,6 +138,12 @@ child process IDs (including child processes on Windows); they do not kill unrel
 applications that happen to use the same port. Logs and process records are kept under
 `ui/react/.runtime/`.
 
+To keep verbose output visible in separate terminals while troubleshooting, run
+`npm run start-b` in one terminal and `npm run start-f` in another. The backend enables
+Python/API debug logging and the frontend starts Vite with debug output. Press Ctrl+C in
+each terminal to stop that foreground process; the background `start-backend` and
+`start-frontend` commands remain available for normal use.
+
 The dashboard includes Home, Series, Films, Calendar, Activity, and Settings views. It
 groups series into clickable titles and seasons, with episode file details, watched
 controls, and safe re-download actions. IMDb/Cinemeta artwork fills in after the

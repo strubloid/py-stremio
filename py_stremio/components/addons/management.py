@@ -105,7 +105,21 @@ def list_installed() -> list[dict]:
     return [dict(row) | {"manifest": json.loads(row["manifest_json"])} for row in fetchall("SELECT * FROM installed_addons ORDER BY installed_at, instance_id")]
 
 
-def install(url: str, manifest: dict, *, source: str = "manual") -> dict:
+def set_enabled(url: str, enabled: bool) -> None:
+    from .stremio_directory import manifest_url
+
+    canonical = manifest_url(url)
+    with transaction() as conn:
+        if enabled:
+            for row in conn.execute("SELECT url FROM addons WHERE status='disabled'").fetchall():
+                if manifest_url(row['url']) == canonical:
+                    conn.execute("UPDATE addons SET status='unknown', last_error=NULL WHERE url=?", (row['url'],))
+        else:
+            conn.execute("""INSERT INTO addons(url, status) VALUES (?, 'disabled')
+                            ON CONFLICT(url) DO UPDATE SET status='disabled'""", (canonical,))
+
+
+def install(url: str, manifest: dict, *, source: str = "stremio") -> dict:
     with transaction() as conn:
         existing = conn.execute("SELECT * FROM installed_addons WHERE transport_url=?", (url,)).fetchone()
         if existing:
@@ -115,7 +129,7 @@ def install(url: str, manifest: dict, *, source: str = "manual") -> dict:
             "INSERT INTO installed_addons(instance_id, transport_url, manifest_json, source, installed_at) VALUES (?, ?, ?, ?, datetime('now')) RETURNING *",
             (instance_id, url, json.dumps(manifest, separators=(",", ":")), source),
         ).fetchone()
-        conn.execute("UPDATE addons SET status='unknown', last_error=NULL WHERE url=? AND status='disabled'", (url,))
+    set_enabled(url, True)
     return dict(row) | {"manifest": json.loads(row["manifest_json"]), "already_installed": False}
 
 
@@ -125,7 +139,8 @@ def uninstall(instance_id: str) -> bool:
         if row is None:
             return False
         conn.execute("DELETE FROM installed_addons WHERE instance_id=?", (instance_id,))
-        conn.execute("UPDATE addons SET status='disabled' WHERE url=?", (row["transport_url"],))
+        conn.execute("""INSERT INTO addons(url, status) VALUES (?, 'disabled')
+                        ON CONFLICT(url) DO UPDATE SET status='disabled'""", (row['transport_url'],))
         return True
 
 
@@ -218,7 +233,7 @@ def replace_collection(collection: dict) -> dict:
         official_states.append((state["id"], int(state["enabled"]), int(state["installed"])))
 
     disabled_sources = sorted({_validate_import_url(url) for url in collection["disabled_sources"]})
-    if len(stremio_imports) + len(user_addons) > 200 or len(disabled_sources) > 500:
+    if len(stremio_imports) + len(user_addons) > 2000 or len(disabled_sources) > 2000:
         raise ValueError("The addon collection exceeds the supported entry limit.")
 
     inventory_path = stremio_imports_path()

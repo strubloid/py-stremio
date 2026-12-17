@@ -174,6 +174,8 @@ def _parse_audio_tracks(stream: dict) -> list[dict] | None:
 
 def configured_addon_url(addon: Any) -> str:
     """Return a normalized URL for an addon object."""
+    if isinstance(getattr(addon, 'source_ref', None), str):
+        return addon.source_ref
     try:
         url = addon.get_url(getattr(addon, "api_key", None))
     except TypeError:
@@ -212,6 +214,7 @@ def search_remaining_addons_for_streams(
     excluded_urls = set(unique_manifest_urls(excluded_addons))
     searched_urls = set(excluded_urls)
     manager = addons.create_addon_manager()
+    manager.addons = [a for a in manager.addons if getattr(a, 'experimental', False) is not True]
 
     if excluded_urls:
         remaining_addons = []
@@ -401,7 +404,10 @@ def preflight_discover_working_addons(
 
     import py_stremio.components.addons as addons
 
+    from .manager import _addon_url, video_providers
     manager = addons.create_addon_manager()
+    manager.addons = [a for a in video_providers(manager.addons, type_, stremio_id)
+                      if getattr(a, 'experimental', False) is not True]
     if not manager.addons:
         return PreflightResult()
 
@@ -425,11 +431,7 @@ def preflight_discover_working_addons(
     try:
 
         def _try_one(addon: BaseAddon) -> tuple[str, PreflightStatus]:
-            try:
-                url = addon.get_url(None)
-            except TypeError:
-                url = addon.get_url()
-            url = normalize_manifest_url(url)
+            url = normalize_manifest_url(_addon_url(addon))
             if not url:
                 return url, "dead"
             try:

@@ -17,13 +17,24 @@ that groups repeated errors by category and tracks affected addons.
 from .error_category import ErrorCategory, normalize_error
 from .error_entry import ErrorEntry
 from .error_summary import ErrorSummary
-from .error_reporter import ErrorReporter, report_error, print_error_summary, redact_url, error_count, reset_error_reporter
+from .error_reporter import (
+    ErrorReporter,
+    error_log_path,
+    error_count,
+    install_uncaught_exception_hooks,
+    print_error_summary,
+    redact_url,
+    report_error,
+    reset_error_reporter,
+)
 
 __all__ = [
     "ErrorCategory",
     "ErrorEntry",
     "ErrorSummary",
     "ErrorReporter",
+    "error_log_path",
+    "install_uncaught_exception_hooks",
     "report_error",
     "print_error_summary",
     "redact_url",

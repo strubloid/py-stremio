@@ -36,6 +36,34 @@ def test_official_collection_keeps_only_http_movie_or_series_stream_addons(monke
     assert sources.scrape_stremio_addons_collection() == {"https://streams.example"}
 
 
+def test_stremio_addons_net_scrapes_current_directory_profiles(monkeypatch):
+    pages = {
+        1: b'<script>"numberOfItems":21</script><a href="/addons/first">First</a>',
+        2: b'<a href="/addons/second">Second</a>',
+        3: b'<a href="/addons/third">Third</a>',
+    }
+    profiles = {
+        "first": b'"manifestUrl\\":\\"https://first.example/manifest.json\\"',
+        "second": b'"manifestUrl\\":\\"https://second.example/manifest.json\\"',
+        "third": b'"manifestUrl\\":\\"https://third.example/manifest.json\\"',
+    }
+
+    def fake_fetch(url, **_kwargs):
+        if "?sort=popular&page=" in url:
+            page = int(url.rsplit("=", 1)[1])
+            return 200, pages[page]
+        profile = url.rsplit("/", 1)[1]
+        return 200, profiles[profile]
+
+    monkeypatch.setattr(sources, "_fetch", fake_fetch)
+
+    assert sources.scrape_stremio_addons_net() == {
+        "https://first.example/manifest.json",
+        "https://second.example/manifest.json",
+        "https://third.example/manifest.json",
+    }
+
+
 def test_merge_strips_observed_addons_and_drops_new_dead(tmp_path):
     addons = tmp_path / "addons.txt"
     addons.write_text(

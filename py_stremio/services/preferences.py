@@ -113,6 +113,7 @@ def save_preferences(values: dict) -> dict:
 
 
 def get_preferences() -> dict:
+    real_debrid_key = settings.REAL_DEBRID_API_KEY or ''
     library_layout = get_runtime_setting("ui_pref_library_layout", json.dumps("stremio"))
     try:
         library_layout = json.loads(library_layout)
@@ -132,6 +133,7 @@ def get_preferences() -> dict:
         "library_layout": library_layout,
         "root_folder": str(settings.ROOT_FOLDER),
         "storage_backend": get_storage_backend(),
+        "real_debrid_suffix": real_debrid_key[-4:] if len(real_debrid_key) >= 8 else None,
         "secrets_configured": {
             "real_debrid": bool(settings.REAL_DEBRID_API_KEY),
             "premiumize": bool(settings.PREMIUMIZE_API_KEY),

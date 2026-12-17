@@ -42,6 +42,26 @@ def test_manifest_validation_rejects_missing_protocol_fields():
         validate_manifest({"id": "org.example", "name": "Broken"})
 
 
+def test_configuration_required_preview_returns_public_setup_link(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+    from py_stremio.api.main import app
+    from py_stremio.components.addons import management
+    from py_stremio.storage.db import close_connection
+
+    monkeypatch.setenv('PY_STREMIO_DB', str(tmp_path / 'configuration.sqlite'))
+    monkeypatch.setenv('PY_STREMIO_API_TOKEN', '')
+    close_connection()
+    manifest = validate_manifest({'id': 'example', 'name': 'Example', 'version': '1', 'types': ['movie'],
+                                  'resources': ['stream'], 'behaviorHints': {'configurationRequired': True}})
+    url = 'https://example.org/manifest.json'
+    monkeypatch.setattr(management, 'preview_manifest', lambda _: (url, manifest))
+    with TestClient(app) as client:
+        preview = client.post('/api/addons/preview', json={'url': url}).json()
+        assert preview['configure_url'] == 'https://example.org/configure'
+        assert client.post('/api/addons/install', json={'preview_id': preview['preview_id']}).status_code == 409
+    close_connection()
+
+
 def test_manifest_asset_urls_resolving_to_private_addresses_are_omitted(monkeypatch):
     monkeypatch.setattr(
         "py_stremio.components.addons.management.socket.getaddrinfo",
@@ -116,31 +136,33 @@ def test_api_requires_preview_confirmation_before_install_and_removes_installed_
 
 
 def test_api_lists_and_disables_existing_active_provider_registry(tmp_path, monkeypatch):
-    from types import SimpleNamespace
     from fastapi.testclient import TestClient
     from py_stremio.api import main as api
-    from py_stremio.components.addons.base import UrlAddon
-    from py_stremio.storage.catalog import get_disabled_addon_urls
+    from py_stremio.components.addons.factory import create_addon_manager_from_urls
     from py_stremio.storage.db import close_connection
 
     monkeypatch.setenv("PY_STREMIO_DB", str(tmp_path / "active-addons.sqlite"))
     monkeypatch.setenv("PY_STREMIO_API_TOKEN", "")
     monkeypatch.setattr("py_stremio.storage.compat._storage_backend", "sqlite")
     close_connection()
-    addon = UrlAddon("https://active.example/manifest.json")
-    monkeypatch.setattr("py_stremio.components.addons.factory.create_addon_manager", lambda: SimpleNamespace(addons=[addon]))
+    url = 'https://active.example/manifest.json'
+    monkeypatch.setattr('py_stremio.components.addons.factory.load_addon_urls', lambda: [url])
 
     with TestClient(api.app) as client:
         response = client.get("/api/addons/installed")
-        active = next(item for item in response.json()["addons"] if item["category"] == "builtin")
+        active = next(item for item in response.json()['addons'] if item['url'] == url)
+        assert active['category'] == 'stremio'
         assert active["manifest"]["name"] == "active"
         assert active["managed"] is False
         assert active["manifest"]["resources"] == ["stream"]
         assert active["manifest"]["behaviorHints"] == {"configurable": False, "configurationRequired": False}
 
-        disabled = client.delete(f"/api/addons/active/{active['instance_id']}")
+        path = f"/api/addons/installed/{active['instance_id']}"
+        disabled = client.put(path, json={'enabled': False})
         assert disabled.status_code == 200
-        assert "https://active.example" in get_disabled_addon_urls()
+        assert not create_addon_manager_from_urls([url]).addons
+        assert client.put(path, json={'enabled': True}).is_success
+        assert len(create_addon_manager_from_urls([url]).addons) == 1
     close_connection()
 
 

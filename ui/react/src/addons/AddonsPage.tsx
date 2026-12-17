@@ -1,351 +1,299 @@
-import { useEffect, useRef, useState, type ChangeEvent } from 'react'
-import { Check, Copy, Download, Eye, EyeOff, Puzzle, Search, ShieldCheck, Trash2, Upload } from 'lucide-react'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { ClipboardPaste, Download, ExternalLink, Eye, LayoutGrid, List, Plus, Puzzle, RefreshCw, Search, ShieldCheck, Table2, Trash2, Upload } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
+import { ScrollArea } from '@/components/ui/scroll-area'
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
+import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 
-type Manifest = {
-  id: string
-  version?: string
-  name: string
-  description?: string | null
-  logo?: string | null
-  background?: string | null
-  types: string[]
-  resources: (string | { name: string; types?: string[] })[]
-  behaviorHints?: { configurable: boolean; configurationRequired: boolean }
+type Addon = {
+  instance_id: string
+  url: string
+  configure_url?: string
+  official?: boolean
+  managed?: boolean
+  removable?: boolean
+  enabled?: boolean
+  installed?: boolean
+  runtime_note?: string
+  preview_id?: string
+  already_installed?: boolean
+  manifest: {
+    id: string
+    version?: string
+    name: string
+    description?: string
+    logo?: string
+    types: string[]
+    resources: (string | { name: string })[]
+    behaviorHints?: { configurable?: boolean; configurationRequired?: boolean; adult?: boolean }
+  }
 }
-type AddonCategory = 'stremio' | 'local' | 'builtin'
-type Addon = { instance_id: string; url: string; source: string; category: AddonCategory; managed?: boolean; protected?: boolean; removable?: boolean; enabled?: boolean; installed?: boolean; runtime_note?: string; manifest: Manifest; preview_id?: string; already_installed?: boolean }
 
 export function AddonsPage({ token }: { token: string }) {
   const [addons, setAddons] = useState<Addon[]>([])
   const [loading, setLoading] = useState(true)
-  const [loadError, setLoadError] = useState<string | null>(null)
   const [query, setQuery] = useState('')
-  const [typeFilter, setTypeFilter] = useState('all')
-  const [sourceFilter, setSourceFilter] = useState('all')
+  const [filter, setFilter] = useState('all')
+  const [tab, setTab] = useState('all')
+  const [view, setView] = useState(() => {
+    const saved = localStorage.getItem('addons-view')
+    return saved === 'table' || saved === 'grid' ? saved : 'list'
+  })
+  const results = useRef<HTMLDivElement>(null)
+  const resetScroll = () => results.current?.querySelector('[data-slot="scroll-area-viewport"]')?.scrollTo(0, 0)
   const [selected, setSelected] = useState<Addon | null>(null)
-  const [dialogMode, setDialogMode] = useState<'details' | 'add'>('details')
+  const [adding, setAdding] = useState(false)
+  const [configuring, setConfiguring] = useState<Addon | null>(null)
   const [manifestUrl, setManifestUrl] = useState('')
-  const [revealedUrl, setRevealedUrl] = useState<string | null>(null)
-  const [busy, setBusy] = useState(false)
-  const [validating, setValidating] = useState(false)
-  const [dialogError, setDialogError] = useState<string | null>(null)
-  const [notice, setNotice] = useState<string | null>(null)
+  const [revealedUrl, setRevealedUrl] = useState('')
+  const [busy, setBusy] = useState('')
+  const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
   const importFileRef = useRef<HTMLInputElement>(null)
-
+  const request = useCallback(async (url: string, method = 'GET', body?: unknown, signal?: AbortSignal) => {
+    const auth = new Headers()
+    if (token) auth.set('Authorization', `Bearer ${token}`)
+    if (body !== undefined) auth.set('Content-Type', 'application/json')
+    const response = await fetch(url, { method, headers: auth, body: JSON.stringify(body), signal })
+    if (!response.ok) {
+      if (response.status === 405 && method === 'PUT') throw new Error('The running API does not support add-on toggles. Restart the backend and reload Add-ons.')
+      const result = await response.json().catch(() => null)
+      throw new Error(typeof result?.detail === 'string' ? result.detail : `Add-on request failed (${response.status}).`)
+    }
+    return response
+  }, [token])
+  const loadAddons = useCallback(async (signal?: AbortSignal): Promise<Addon[]> => {
+    const result: { addons: Addon[] } = await (await request('/api/addons/installed', 'GET', undefined, signal)).json()
+    return result.addons
+  }, [request])
   useEffect(() => {
     const controller = new AbortController()
-    const headers = token ? { Authorization: `Bearer ${token}` } : undefined
-    void fetch('/api/addons/installed', { headers, signal: controller.signal })
-      .then(async (response) => {
-        if (!response.ok) throw new Error('Could not load installed add-ons.')
-        const result = await response.json() as { addons: Addon[] }
-        if (!controller.signal.aborted) setAddons(result.addons)
-      })
-      .catch((error: unknown) => {
-        if (!controller.signal.aborted) setLoadError(error instanceof Error ? error.message : 'Could not load installed add-ons.')
-      })
-      .finally(() => { if (!controller.signal.aborted) setLoading(false) })
+    void loadAddons(controller.signal).then(data => {
+      if (!controller.signal.aborted) setAddons(data)
+    }).catch(() => {
+      if (!controller.signal.aborted) setError('Could not load add-ons. Check your connection and retry.')
+    }).finally(() => { if (!controller.signal.aborted) setLoading(false) })
     return () => controller.abort()
-  }, [token])
+  }, [loadAddons])
 
-  const visible = addons.filter((addon) => {
-    const searchable = [addon.manifest.name, addon.manifest.description ?? '', addon.manifest.id, ...addon.manifest.types].join(' ').toLocaleLowerCase()
-    return (!query || searchable.includes(query.toLocaleLowerCase()))
-      && (typeFilter === 'all' || (typeFilter === 'other' ? !addon.manifest.types.some((type) => type === 'movie' || type === 'series') : addon.manifest.types.includes(typeFilter)))
-      && (sourceFilter === 'all' || addon.category === sourceFilter)
-  })
-  const categoryLabel = (category: AddonCategory) => category === 'stremio' ? 'Stremio' : category === 'local' ? 'Manual' : 'Built-in'
-  const statusLabel = (addon: Addon) => !addon.installed ? 'Available' : addon.enabled === false ? 'Disabled' : 'Installed'
-  const headers = (json = false) => {
-    const result = new Headers()
-    if (token) result.set('Authorization', `Bearer ${token}`)
-    if (json) result.set('Content-Type', 'application/json')
-    return result
-  }
-  const exportAddons = async () => {
-    if (!window.confirm('The export may contain addon URLs with embedded credentials. Keep the downloaded JSON private. Continue?')) return
-    setBusy(true)
-    setLoadError(null)
-    try {
-      const response = await fetch('/api/addons/export', { headers: headers() })
-      if (!response.ok) throw new Error('Could not export the add-on collection.')
-      const downloadUrl = URL.createObjectURL(await response.blob())
-      const anchor = document.createElement('a')
-      anchor.href = downloadUrl
-      anchor.download = 'py-stremio-addons.json'
-      anchor.click()
-      URL.revokeObjectURL(downloadUrl)
-      setNotice('Add-on collection exported. Keep the JSON file private; it can contain configured URLs.')
-    } catch (error) {
-      setLoadError(error instanceof Error ? error.message : 'Could not export the add-on collection.')
-    } finally {
-      setBusy(false)
-    }
-  }
-  const importAddons = async (event: ChangeEvent<HTMLInputElement>) => {
-    const input = event.currentTarget
-    const file = input.files?.[0]
-    if (!file) return
-    setBusy(true)
-    setLoadError(null)
-    try {
-      let collection: unknown
-      try {
-        collection = JSON.parse(await file.text()) as unknown
-      } catch {
-        throw new Error('The selected file is not valid JSON.')
-      }
-      if (!window.confirm('Replace the current Stremio import list, local add-ons, and add-on enablement settings with this backup? Built-in providers and your media library are left alone.')) return
-      const response = await fetch('/api/addons/import', { method: 'POST', headers: headers(true), body: JSON.stringify(collection) })
-      const result = await response.json() as { detail?: string; stremio_imports: number; user_addons: number }
-      if (!response.ok) throw new Error(result.detail ?? 'Could not import the add-on collection.')
-      const addonsResponse = await fetch('/api/addons/installed', { headers: headers() })
-      if (!addonsResponse.ok) throw new Error('Collection imported, but the add-on list could not be refreshed.')
-      setAddons((await addonsResponse.json() as { addons: Addon[] }).addons)
-      setSourceFilter('all')
-      setQuery('')
-      setNotice(`Imported ${result.stremio_imports} Stremio entries and ${result.user_addons} local add-ons.`)
-    } catch (error) {
-      setLoadError(error instanceof Error ? error.message : 'Could not import the add-on collection.')
-    } finally {
-      input.value = ''
-      setBusy(false)
-    }
-  }
-  const officialAddonId = (instanceId: string) => instanceId.slice('stremio:'.length)
-  const validateAddons = async () => {
-    setValidating(true)
-    setLoadError(null)
-    try {
-      const response = await fetch('/api/jobs/validate-addons', { method: 'POST', headers: headers() })
-      const result = await response.json() as { detail?: string }
-      if (!response.ok) throw new Error(result.detail ?? 'Could not start add-on validation.')
-      let running = true
-      while (running) {
-        await new Promise((resolve) => window.setTimeout(resolve, 1000))
-        const jobsResponse = await fetch('/api/jobs', { headers: headers() })
-        if (!jobsResponse.ok) throw new Error('Could not check add-on validation progress.')
-        const jobs = await jobsResponse.json() as {
-          active: { job: string }[]
-          history: { job: string; status: string; detail?: string | null }[]
-        }
-        running = jobs.active.some((job) => job.job === 'validate-addons')
-        if (!running) {
-          const latest = jobs.history.find((job) => job.job === 'validate-addons')
-          if (latest?.status === 'failed' || latest?.status === 'interrupted') {
-            throw new Error(latest.detail || 'Add-on validation did not finish successfully.')
-          }
-        }
-      }
-      const addonsResponse = await fetch('/api/addons/installed', { headers: headers() })
-      if (!addonsResponse.ok) throw new Error('Validation finished, but the add-on list could not be refreshed.')
-      setAddons((await addonsResponse.json() as { addons: Addon[] }).addons)
-      setNotice('Validation finished. Unavailable add-ons were removed from the active list.')
-    } catch (error) {
-      setLoadError(error instanceof Error ? error.message : 'Could not validate add-ons.')
-    } finally {
-      setValidating(false)
-    }
-  }
-  const openAdd = () => {
-    setDialogMode('add')
+  const close = () => {
     setSelected(null)
+    setAdding(false)
+    setConfiguring(null)
     setManifestUrl('')
-    setDialogError(null)
+    setRevealedUrl('')
+    setError('')
   }
-  const openDetails = (addon: Addon) => {
-    setDialogMode('details')
+  const run = async (action: string, task: () => Promise<void>) => {
+    setBusy(action)
+    setError('')
+    setNotice('')
+    try { await task() }
+    catch (caught) { setError(caught instanceof Error ? caught.message : 'Add-on request failed.') }
+    finally { setBusy('') }
+  }
+  const change = async (url: string, method: string, message: string, data?: unknown) => {
+    await request(url, method, data)
+    close()
+    setAddons(await loadAddons())
+    setNotice(message)
+  }
+  const validate = () => run('validate', async () => {
+    await request('/api/jobs/validate-addons', 'POST')
+    for (;;) {
+      await new Promise(resolve => window.setTimeout(resolve, 1000))
+      const jobs: { active: { job: string }[]; history: { job: string; status: string; detail?: string }[] } = await (await request('/api/jobs')).json()
+      if (jobs.active.some(job => job.job === 'validate-addons')) continue
+      const result = jobs.history.find(job => job.job === 'validate-addons')
+      setAddons(await loadAddons())
+      if (result?.status === 'failed' || result?.status === 'interrupted') throw new Error(result.detail || 'Validation failed.')
+      setNotice('Validation finished. Unavailable providers were removed from active searches.')
+      break
+    }
+  })
+  const exportAddons = () => run('export', async () => {
+    if (!window.confirm('The backup can contain private configuration links. Download it?')) return
+    const anchor = document.createElement('a')
+    anchor.href = URL.createObjectURL(await (await request('/api/addons/export')).blob())
+    anchor.download = 'py-stremio-addons.json'
+    anchor.click()
+    URL.revokeObjectURL(anchor.href)
+  })
+  const importAddons = (file: File) => run('import', async () => {
+    if (!window.confirm('Replace your saved add-ons and enablement settings with this backup?')) return
+    await change('/api/addons/import', 'POST', 'Add-ons restored.', JSON.parse(await file.text()))
+  })
+  const preview = (input?: string) => run('preview', async () => {
+    let url = input?.trim()
+    if (input === undefined) {
+      try {
+        url = (await navigator.clipboard.readText()).trim()
+      } catch {
+        throw new Error('Clipboard access is unavailable. Paste the link into the field and choose Preview.')
+      }
+    }
+    if (!url || !/^(https|stremio):\/\/[^\s]+$/i.test(url)) {
+      throw new Error('Copy the full HTTPS or stremio:// install link from the provider.')
+    }
+    if (adding && !/\/manifest\.json\/?$/i.test(new URL(url).pathname)) {
+      throw new Error('Use Copy Link on the provider page. The install link should end in /manifest.json.')
+    }
+    const addon: Addon = await (await request('/api/addons/preview', 'POST', { url })).json()
+    setManifestUrl('')
     setSelected(addon)
-    setDialogError(null)
-    setRevealedUrl(null)
+    setAdding(false)
+  })
+  const configure = (addon: Addon) => {
+    close()
+    setConfiguring(addon)
+    setAdding(true)
   }
-  const preview = async () => {
-    setBusy(true)
-    setDialogError(null)
-    try {
-      const response = await fetch('/api/addons/preview', { method: 'POST', headers: headers(true), body: JSON.stringify({ url: manifestUrl }) })
-      const result = await response.json() as { detail?: string; preview_id: string; url: string; manifest: Manifest; already_installed: boolean }
-      if (!response.ok) throw new Error(result.detail ?? 'Could not preview this manifest.')
-      setSelected({ instance_id: '', url: result.url, source: 'manual', category: 'local', managed: true, manifest: result.manifest, preview_id: result.preview_id, already_installed: result.already_installed })
-      setDialogMode('details')
-    } catch (error) {
-      setDialogError(error instanceof Error ? error.message : 'Could not preview this manifest.')
-    } finally {
-      setBusy(false)
-    }
-  }
-  const install = async (collection: 'local' | 'stremio') => {
-    if (!selected?.preview_id) return
-    setBusy(true)
-    setDialogError(null)
-    try {
-      const response = await fetch('/api/addons/install', { method: 'POST', headers: headers(true), body: JSON.stringify({ preview_id: selected.preview_id, collection }) })
-      const result = await response.json() as { detail?: string; instance_id: string; manifest: Manifest; url: string; already_installed: boolean; source: string }
-      if (!response.ok) throw new Error(result.detail ?? 'Could not install this add-on.')
-      if (!result.already_installed) setAddons((current) => [...current, { instance_id: result.instance_id, manifest: result.manifest, source: result.source === 'stremio' ? 'stremio-user' : 'manual', category: collection, managed: true, protected: false, removable: true, enabled: true, installed: true, url: result.url }])
-      setNotice(result.already_installed ? 'This add-on is already installed.' : `${result.manifest.name} installed.`)
-      setSelected(null)
-    } catch (error) {
-      setDialogError(error instanceof Error ? error.message : 'Could not install this add-on.')
-    } finally {
-      setBusy(false)
-    }
-  }
-  const uninstall = async (addon: Addon) => {
-    if (!window.confirm(`Uninstall ${addon.manifest.name}?`)) return
-    setBusy(true)
-    setDialogError(null)
-    try {
-      const endpoint = addon.managed
-        ? `/api/addons/installed/${encodeURIComponent(addon.instance_id)}`
-        : `/api/addons/active/${encodeURIComponent(addon.instance_id)}`
-      const response = await fetch(endpoint, { method: 'DELETE', headers: headers() })
-      const result = await response.json() as { detail?: string }
-      if (!response.ok) throw new Error(result.detail ?? 'Could not uninstall this add-on.')
-      setAddons((current) => current.filter((item) => item.instance_id !== addon.instance_id))
-      setSelected(null)
-      setNotice(`${addon.manifest.name} uninstalled.`)
-    } catch (error) {
-      setDialogError(error instanceof Error ? error.message : 'Could not uninstall this add-on.')
-    } finally {
-      setBusy(false)
-    }
-  }
-  const setOfficialAddonEnabled = async (addon: Addon, enabled: boolean) => {
-    setBusy(true)
-    setDialogError(null)
-    try {
-      const endpoint = addon.source === 'stremio-import'
-        ? `/api/addons/stremio/import/${encodeURIComponent(addon.instance_id.slice('stremio-import:'.length))}`
-        : `/api/addons/stremio/${encodeURIComponent(officialAddonId(addon.instance_id))}`
-      const response = await fetch(endpoint, {
-        method: 'PUT',
-        headers: headers(true),
-        body: JSON.stringify({ enabled }),
+  const resources = (addon: Addon) => addon.manifest.resources.map(resource => typeof resource === 'string' ? resource : resource.name)
+  const state = (addon: Addon) => !addon.installed ? 'Available' : !addon.enabled ? 'Disabled' : addon.manifest.behaviorHints?.configurationRequired ? 'Needs setup' : 'Enabled'
+  const visible = addons.filter(addon => {
+    const { name, description, id, types } = addon.manifest
+    if (tab === 'installed' && !addon.installed || tab === 'available' && addon.installed || tab === 'disabled' && (!addon.installed || addon.enabled)) return false
+    if (filter !== 'all' && !resources(addon).includes(filter) && !types.includes(filter)) return false
+    return [name, description, id, addon.url, ...types, ...resources(addon)].join(' ').toLowerCase().includes(query.trim().toLowerCase())
+  })
+  const actions = (addon: Addon, details = false) => {
+    const required = addon.manifest.behaviorHints?.configurationRequired
+    const path = addon.official ? `/api/addons/stremio/${addon.instance_id.slice('stremio:'.length)}` : `/api/addons/installed/${addon.instance_id}`
+    const name = addon.manifest.name
+    const install = () => {
+      if (!addon.official && !addon.preview_id) return preview(addon.url)
+      return run('install', async () => {
+        await change(addon.official ? path : '/api/addons/install', 'POST', `${name} installed in py-stremio.`,
+          addon.preview_id ? { preview_id: addon.preview_id, collection: 'stremio' } : undefined)
+        setTab('installed')
+        setQuery('')
+        setFilter('all')
+        resetScroll()
       })
-      const result = await response.json() as { detail?: string; enabled: boolean }
-      if (!response.ok) throw new Error(result.detail ?? 'Could not update this Stremio add-on.')
-      setAddons((current) => current.map((item) => item.instance_id === addon.instance_id ? { ...item, enabled: result.enabled } : item))
-      setSelected((current) => current?.instance_id === addon.instance_id ? { ...current, enabled: result.enabled } : current)
-    } catch (error) {
-      setDialogError(error instanceof Error ? error.message : 'Could not update this Stremio add-on.')
-    } finally {
-      setBusy(false)
     }
+    return <>
+      {addon.configure_url && (!addon.preview_id || required) && <Button variant="outline" disabled={!!busy} onClick={() => configure(addon)}>Configure</Button>}
+      {addon.already_installed ? <Badge>Already installed</Badge> : addon.installed ? <>
+        <Button variant={addon.enabled ? 'outline' : 'default'} disabled={!!busy} onClick={() => void run('toggle', () => change(path, 'PUT', `${name} ${addon.enabled ? 'disabled' : 'enabled'}.`, { enabled: !addon.enabled }))}>{addon.enabled ? 'Disable' : 'Enable'}</Button>
+        {details && addon.removable && <Button variant="destructive" disabled={!!busy} onClick={() => void run('remove', () => change(path, 'DELETE', `${name} uninstalled.`))}><Trash2 />Uninstall</Button>}
+      </> : !required && <Button className="addons-add-button" disabled={!!busy} onClick={() => void install()}><Plus />{addon.preview_id ? 'Install in py-stremio' : 'Install'}</Button>}
+    </>
   }
-  const installOfficialAddon = async (addon: Addon) => {
-    setBusy(true)
-    setDialogError(null)
-    try {
-      const response = await fetch(`/api/addons/stremio/${encodeURIComponent(officialAddonId(addon.instance_id))}`, { method: 'POST', headers: headers() })
-      const result = await response.json() as { detail?: string; enabled: boolean; installed: boolean }
-      if (!response.ok) throw new Error(result.detail ?? 'Could not add this Stremio base add-on.')
-      setAddons((current) => current.map((item) => item.instance_id === addon.instance_id ? { ...item, enabled: result.enabled, installed: result.installed } : item))
-      setSelected((current) => current?.instance_id === addon.instance_id ? { ...current, enabled: result.enabled, installed: result.installed } : current)
-    } catch (error) {
-      setDialogError(error instanceof Error ? error.message : 'Could not add this Stremio base add-on.')
-    } finally {
-      setBusy(false)
-    }
-  }
-  const uninstallOfficialAddon = async (addon: Addon) => {
-    setBusy(true)
-    setDialogError(null)
-    try {
-      const addonId = officialAddonId(addon.instance_id)
-      const response = await fetch(`/api/addons/stremio/${encodeURIComponent(addonId)}`, { method: 'DELETE', headers: headers() })
-      const result = await response.json() as { detail?: string; enabled: boolean; installed: boolean }
-      if (!response.ok) throw new Error(result.detail ?? 'Could not remove this Stremio add-on.')
-      setAddons((current) => current.map((item) => item.instance_id === addon.instance_id ? { ...item, enabled: result.enabled, installed: result.installed } : item))
-      setSelected((current) => current?.instance_id === addon.instance_id ? { ...current, enabled: result.enabled, installed: result.installed } : current)
-    } catch (error) {
-      setDialogError(error instanceof Error ? error.message : 'Could not remove this Stremio add-on.')
-    } finally {
-      setBusy(false)
-    }
-  }
-  const revealAddonUrl = async (addon: Addon) => {
-    if (revealedUrl) {
-      setRevealedUrl(null)
-      return
-    }
-    setBusy(true)
-    setDialogError(null)
-    try {
-      const endpoint = addon.managed
-        ? `/api/addons/installed/${encodeURIComponent(addon.instance_id)}/private-url`
-        : `/api/addons/active/${encodeURIComponent(addon.instance_id)}/private-url`
-      const response = await fetch(endpoint, { headers: headers() })
-      const result = await response.json() as { detail?: string; url: string }
-      if (!response.ok) throw new Error(result.detail ?? 'Could not reveal this configured URL.')
-      setRevealedUrl(result.url)
-    } catch (error) {
-      setDialogError(error instanceof Error ? error.message : 'Could not reveal this configured URL.')
-    } finally {
-      setBusy(false)
-    }
-  }
+  const status = (addon: Addon) => <span className="addon-status" data-state={state(addon)}>{state(addon)}</span>
+  const identity = (addon: Addon) => <Button variant="ghost" className="addon-identity" aria-label={`View ${addon.manifest.name} details`} onClick={() => { close(); setSelected(addon) }}>
+    <span className="addon-logo-wrap">
+      {addon.manifest.logo?.startsWith('https://') && !addon.manifest.behaviorHints?.adult && <img className="addon-logo" src={addon.manifest.logo} alt="" loading="lazy" referrerPolicy="no-referrer" onError={event => event.currentTarget.parentElement?.setAttribute('data-image-error', 'true')} />}
+      <span className="addon-logo addon-logo-fallback"><Puzzle /></span>
+    </span>
+    <span className="addon-info">
+      <span className="addon-name-line"><strong title={addon.manifest.name}>{addon.manifest.name}</strong>{addon.manifest.version && <small>v{addon.manifest.version}</small>}{addon.manifest.behaviorHints?.adult && <Badge>18+</Badge>}{view === 'list' && status(addon)}</span>
+      {view !== 'table' && <>
+        <span className="addon-types">{[...resources(addon), ...addon.manifest.types].join(' · ')}</span>
+        <span className="addon-description">{addon.manifest.description || addon.runtime_note || addon.url}</span>
+      </>}
+      <span className="addon-host">{addon.url.split('/')[2]}</span>
+    </span>
+  </Button>
+  const dialogOpen = adding || !!selected
+  const alert = error && <p className="addons-error" role="alert">{error}</p>
   return <section className="addons-page">
-    <div className="addons-toolbar">
-      <div className="addons-filters">
-        <Select value={sourceFilter} onValueChange={(value) => setSourceFilter(value ?? 'installed')}>
-          <SelectTrigger aria-label="Filter add-on source"><SelectValue /></SelectTrigger>
-          <SelectContent><SelectItem value="all">All sources</SelectItem><SelectItem value="stremio">Stremio</SelectItem><SelectItem value="local">Manual</SelectItem><SelectItem value="builtin">Built-in</SelectItem></SelectContent>
-        </Select>
-        <Select value={typeFilter} onValueChange={(value) => setTypeFilter(value ?? 'all')}>
-          <SelectTrigger aria-label="Filter supported media type"><SelectValue /></SelectTrigger>
-          <SelectContent><SelectItem value="all">All types</SelectItem><SelectItem value="movie">Movies</SelectItem><SelectItem value="series">Series</SelectItem><SelectItem value="other">Other</SelectItem></SelectContent>
-        </Select>
-      </div>
+    <header className="addons-heading">
+      <div><h1>Stremio add-ons</h1><p>{addons.filter(addon => state(addon) === 'Enabled').length} enabled · {addons.length} sources</p></div>
       <div className="addons-toolbar-actions">
-        <Button variant="outline" disabled={busy || validating} onClick={() => void exportAddons()}><Download size={15} /> Export</Button>
-        <Button variant="outline" disabled={busy || validating} onClick={() => importFileRef.current?.click()}><Upload size={15} /> Import</Button>
-        <Input ref={importFileRef} className="addons-import-file" type="file" accept="application/json,.json" aria-label="Import add-on JSON file" onChange={(event) => void importAddons(event)} />
-        <Button className="addons-add-button" disabled={validating} onClick={openAdd}><span aria-hidden="true">＋</span> Add addon</Button>
-        <Button className="addons-validate-button" disabled={validating || busy} onClick={() => void validateAddons()}><ShieldCheck size={16} />{validating ? 'Validating…' : 'Validate'}</Button>
-        <label className="addons-search"><Search size={17} aria-hidden="true" /><Input aria-label="Search add-ons" placeholder="Search addons" value={query} onChange={(event) => setQuery(event.target.value)} /></label>
+        <Button variant="ghost" disabled={!!busy} onClick={() => void exportAddons()}><Download />Export</Button>
+        <Button variant="ghost" disabled={!!busy} onClick={() => importFileRef.current?.click()}><Upload />Import</Button>
+        <Input ref={importFileRef} type="file" className="addons-import-file" accept=".json" aria-label="Import add-ons" onChange={event => {
+          const file = event.target.files?.[0]
+          event.target.value = ''
+          if (file) void importAddons(file)
+        }} />
+        <Button variant="outline" disabled={!!busy} onClick={() => void run('refresh', () => change('/api/addons/refresh', 'POST', 'Stremio directory refreshed.'))}><RefreshCw />{busy === 'refresh' ? 'Refreshing…' : 'Refresh'}</Button>
+        <Button variant="outline" disabled={!!busy} onClick={() => void validate()}><ShieldCheck />{busy === 'validate' ? 'Validating…' : 'Validate'}</Button>
+        <Button className="addons-add-button" disabled={!!busy} onClick={() => { close(); setAdding(true) }}><Plus />Add add-on</Button>
+      </div>
+    </header>
+    <div className="addons-toolbar">
+      <Tabs value={tab} onValueChange={value => { setTab(String(value)); resetScroll() }}><TabsList variant="line" aria-label="Add-on status">
+        <TabsTrigger value="all">All sources</TabsTrigger><TabsTrigger value="installed">Installed</TabsTrigger><TabsTrigger value="available">Available</TabsTrigger><TabsTrigger value="disabled">Disabled</TabsTrigger>
+      </TabsList></Tabs>
+      <div className="addons-filters">
+        <ToggleGroup className="addons-views" aria-label="Add-on layout" spacing={1} value={[view]} onValueChange={([next]) => {
+          if (!next) return
+          setView(next)
+          localStorage.setItem('addons-view', next)
+          resetScroll()
+        }}>
+          <ToggleGroupItem value="table" aria-label="Table view" title="Table view"><Table2 /></ToggleGroupItem>
+          <ToggleGroupItem value="grid" aria-label="Grid view" title="Grid view"><LayoutGrid /></ToggleGroupItem>
+          <ToggleGroupItem value="list" aria-label="List view" title="List view"><List /></ToggleGroupItem>
+        </ToggleGroup>
+        <Select value={filter} onValueChange={value => { setFilter(value || 'all'); resetScroll() }}>
+          <SelectTrigger aria-label="Filter by capability"><SelectValue /></SelectTrigger>
+          <SelectContent>{Object.entries({ all: 'All types', stream: 'Streams', movie: 'Movies', series: 'Series', catalog: 'Catalogs', meta: 'Metadata', subtitles: 'Subtitles', tv: 'Live TV' }).map(([value, label]) => <SelectItem key={value} value={value}>{label}</SelectItem>)}</SelectContent>
+        </Select>
+        <label className="addons-search"><Search size={16} /><Input type="search" value={query} placeholder="Search by name or host" aria-label="Search add-ons" onChange={event => { setQuery(event.target.value); resetScroll() }} /></label>
       </div>
     </div>
-    {notice && <p className="addons-notice" role="status">{notice}<Button variant="ghost" size="sm" onClick={() => setNotice(null)}>Dismiss</Button></p>}
-    {loadError && <p className="addons-error" role="alert">{loadError}</p>}
-    {loading ? <div className="addons-empty" aria-label="Loading add-ons">Loading installed add-ons…</div>
-      : addons.length === 0 ? <div className="addons-empty"><Puzzle size={32} /><h2>No installed add-ons</h2><p>Add a trusted HTTPS manifest to connect its supported resources.</p><Button className="addons-add-button" disabled={validating} onClick={openAdd}>Add addon</Button></div>
-        : visible.length === 0 ? <div className="addons-empty"><h2>No add-ons match your filters</h2><Button variant="outline" onClick={() => { setQuery(''); setTypeFilter('all'); setSourceFilter('all') }}>Clear filters</Button></div>
-          : <div className="addons-list">{visible.map((addon) => <article className={`addon-card addon-card--${addon.category}`} key={addon.instance_id}>
-            <button className="addon-identity" onClick={() => openDetails(addon)} aria-label={`View ${addon.manifest.name} details`}>
-              {addon.manifest.logo?.startsWith('https://') ? <span className="addon-logo-wrap"><img className="addon-logo" src={addon.manifest.logo} alt="" loading="lazy" onError={(event) => { event.currentTarget.parentElement?.setAttribute('data-image-error', 'true') }} /><span className="addon-logo addon-logo-fallback"><Puzzle size={34} /></span></span> : <span className="addon-logo addon-logo-fallback"><Puzzle size={34} /></span>}
-              <span className="addon-info"><span className="addon-name-line"><strong>{addon.manifest.name}</strong>{addon.manifest.version && <small>v{addon.manifest.version}</small>}</span><span className="addon-types">{addon.manifest.types.join(' · ')}</span><span className="addon-description">{addon.manifest.description || 'No description provided.'}</span><span className="addon-capabilities">{addon.manifest.resources.map((resource) => typeof resource === 'string' ? resource : resource.name).join(' · ')}</span><span className="addon-category-line"><Badge className={`addon-category-badge addon-category-badge--${addon.category}`}>{categoryLabel(addon.category)}</Badge><span className="addon-state-label">{statusLabel(addon)}</span>{addon.runtime_note && <span className="addon-source-label">{addon.runtime_note}</span>}</span></span>
-            </button>
-            <div className="addon-card-actions">{addon.source === 'stremio' || addon.source === 'stremio-import' ? <>{addon.installed ? <Button variant={addon.enabled ? 'outline' : 'default'} disabled={busy} aria-pressed={addon.enabled} onClick={() => void setOfficialAddonEnabled(addon, !addon.enabled)}>{addon.enabled ? 'Disable' : 'Enable'}</Button> : <Button className="addons-add-button" disabled={busy} onClick={() => void installOfficialAddon(addon)}>Install</Button>}{addon.source === 'stremio' && addon.installed && addon.removable && <Button variant="destructive" disabled={busy} onClick={() => void uninstallOfficialAddon(addon)}><Trash2 size={15} /> Uninstall</Button>}{addon.source === 'stremio-import' && <span className="addon-source-label">Toggle only</span>}</> : <Button variant="outline" disabled={busy} onClick={() => void uninstall(addon)}><Trash2 size={15} /> Uninstall</Button>}<Button variant="ghost" disabled aria-label="No verified public share link"><Copy size={15} /> Share unavailable</Button></div>
-          </article>)}</div>}
-
-    <Dialog open={dialogMode === 'add' || selected !== null} onOpenChange={(open) => { if (!open) { setSelected(null); setDialogError(null) } }}>
+    {!dialogOpen && alert}
+    {notice && <div role="status" className="addons-notice">{notice}<Button variant="ghost" onClick={() => setNotice('')}>Dismiss</Button></div>}
+    <ScrollArea ref={results} className="addons-results" role="region" aria-label="Add-on results">
+      {loading ? <p role="status">Loading add-ons…</p> : !visible.length ? <div className="addons-empty"><Puzzle /><h2>No matching add-ons</h2><Button variant="outline" onClick={() => { setQuery(''); setTab('all'); setFilter('all') }}>Clear filters</Button></div> : view === 'table' ? (
+        <Table className="addons-table" aria-label="Add-ons">
+          <TableHeader><TableRow>
+            <TableHead>Add-on</TableHead><TableHead>Resources</TableHead><TableHead>Types</TableHead><TableHead>Status</TableHead><TableHead>Actions</TableHead>
+          </TableRow></TableHeader>
+          <TableBody>{visible.map(addon => <TableRow key={addon.instance_id}>
+            <TableCell>{identity(addon)}</TableCell>
+            <TableCell>{resources(addon).join(', ') || '—'}</TableCell>
+            <TableCell>{addon.manifest.types.join(', ') || '—'}</TableCell>
+            <TableCell>{status(addon)}</TableCell>
+            <TableCell><div className="addon-card-actions">{actions(addon)}</div></TableCell>
+          </TableRow>)}</TableBody>
+        </Table>
+      ) : <div className={`addons-list addons-list--${view}`}>
+        {visible.map(addon => <article className="addon-card" key={addon.instance_id}>
+          {identity(addon)}
+          {view === 'grid' && status(addon)}
+          <div className="addon-card-actions">{actions(addon)}</div>
+        </article>)}
+      </div>}
+    </ScrollArea>
+    <Dialog open={dialogOpen} onOpenChange={open => { if (!open && !busy) close() }}>
       <DialogContent className="addon-dialog">
-        {selected?.manifest.background?.startsWith('https://') && <div className="addon-dialog-art"><img src={selected.manifest.background} alt="" aria-hidden="true" onError={(event) => { event.currentTarget.hidden = true }} /></div>}
-        {dialogMode === 'add' && !selected ? <>
-          <DialogHeader><DialogTitle>Add an add-on</DialogTitle><DialogDescription>Enter a direct Stremio manifest URL. The add-on is previewed before anything is installed.</DialogDescription></DialogHeader>
-          <label className="addon-url-label" htmlFor="addon-manifest-url">Manifest URL</label>
-          <Input id="addon-manifest-url" type="url" autoComplete="url" placeholder="https://example.com/manifest.json" value={manifestUrl} onChange={(event) => setManifestUrl(event.target.value)} onPaste={(event) => { const pasted = event.clipboardData.getData('text').trim(); if (pasted) setManifestUrl(pasted) }} />
-          {dialogError && <p className="addons-error" role="alert">{dialogError}</p>}
-          <DialogFooter><Button variant="outline" onClick={() => setDialogMode('details')}>Cancel</Button><Button className="addons-add-button" disabled={!manifestUrl.trim() || busy} onClick={() => void preview()}>{busy ? 'Checking…' : 'Continue'}</Button></DialogFooter>
+        {adding ? <>
+          <DialogHeader>
+            <DialogTitle>{configuring ? `Configure ${configuring.manifest.name} for py-stremio` : 'Add to py-stremio'}</DialogTitle>
+            <DialogDescription>Use the provider’s Copy Link option. Its Install button opens the desktop app.</DialogDescription>
+          </DialogHeader>
+          {configuring?.configure_url?.startsWith('https://') && <>
+            <Button variant="outline" onClick={() => window.open(configuring.configure_url, '_blank', 'noopener,noreferrer')}><ExternalLink />Open {configuring.manifest.name} settings</Button>
+            <p className="addon-dialog-description">Choose your settings, then select <strong>Copy Link</strong> or right-click Install and choose <strong>Copy link address</strong>. Return here to preview your configuration.</p>
+          </>}
+          <label className="addon-url-label" htmlFor="manifest">Private install link</label>
+          <Input id="manifest" type="password" autoComplete="off" spellCheck={false} value={manifestUrl} placeholder="HTTPS or stremio:// link" onChange={event => setManifestUrl(event.target.value)} onKeyDown={event => {
+            if (event.key === 'Enter' && !busy && manifestUrl.trim()) void preview(manifestUrl)
+          }} />
+          {alert}
+          <DialogFooter><Button variant="outline" disabled={!!busy} onClick={close}>Cancel</Button>
+            <Button disabled={!!busy} onClick={() => void preview(manifestUrl.trim() || undefined)}>
+              {busy ? 'Checking…' : manifestUrl.trim() ? 'Preview' : <><ClipboardPaste />Paste &amp; preview</>}
+            </Button>
+          </DialogFooter>
         </> : selected && <>
-          <DialogHeader><DialogTitle>Add-on details</DialogTitle><DialogDescription>Review this manifest before using the provider.</DialogDescription></DialogHeader>
-          <div className="addon-category-line"><Badge className={`addon-category-badge addon-category-badge--${selected.category}`}>{categoryLabel(selected.category)}</Badge><span className="addon-state-label">{statusLabel(selected)}</span></div>
-          <div className="addon-dialog-identity"><span className="addon-dialog-logo">{selected.manifest.logo?.startsWith('https://') ? <><img src={selected.manifest.logo} alt="" onError={(event) => { event.currentTarget.parentElement?.setAttribute('data-image-error', 'true') }} /><Puzzle className="addon-dialog-logo-fallback" size={28} /></> : <Puzzle size={28} />}</span>
-            <div><h2>{selected.manifest.name}</h2>{selected.manifest.version && <span>Version {selected.manifest.version}</span>}</div></div>
-          <p className="addon-dialog-description">{selected.manifest.description || 'No description provided.'}</p>
-          {selected.runtime_note && <p className="addon-runtime-note">{selected.runtime_note}</p>}
-          <dl className="addon-detail-list"><div><dt>Manifest URL</dt><dd>{revealedUrl ?? selected.url}</dd></div><div><dt>Types</dt><dd>{selected.manifest.types.join(', ')}</dd></div><div><dt>Resources</dt><dd>{selected.manifest.resources.map((resource) => typeof resource === 'string' ? resource : resource.name).join(', ')}</dd></div></dl>
-          {selected.preview_id && <p className="addon-third-party-notice">Third-party add-ons are operated independently. Only install providers you trust and use them in accordance with applicable law. Provider requests may disclose your IP address and requested media identifiers.</p>}
-          {selected.manifest.behaviorHints?.configurationRequired && <p className="addons-error">This add-on requires configuration. Configuration pages are not supported by this dashboard yet.</p>}
-          {dialogError && <p className="addons-error" role="alert">{dialogError}</p>}
-          {selected.source !== 'stremio' && selected.source !== 'stremio-import' && !selected.preview_id && <Button className="addon-reveal-url" variant="ghost" disabled={busy} onClick={() => void revealAddonUrl(selected)}>{revealedUrl ? <><EyeOff size={15} /> Hide configured URL</> : <><Eye size={15} /> Reveal configured URL</>}</Button>}
-          <DialogFooter><Button variant="outline" onClick={() => setSelected(null)}>Cancel</Button>{selected.preview_id && !selected.already_installed && <><Button variant="outline" disabled={busy || selected.manifest.behaviorHints?.configurationRequired === true} onClick={() => void install('stremio')}>Add to Stremio</Button><Button className="addons-add-button" disabled={busy || selected.manifest.behaviorHints?.configurationRequired === true} onClick={() => void install('local')}>{busy ? 'Installing…' : <><Check size={15} /> Install locally</>}</Button></>}{selected.preview_id && selected.already_installed && <Badge variant="secondary">Already installed</Badge>}{selected.source === 'stremio' && <>{!selected.installed ? <Button className="addons-add-button" disabled={busy} onClick={() => void installOfficialAddon(selected)}>Install</Button> : <Button variant={selected.enabled ? 'outline' : 'default'} disabled={busy} aria-pressed={selected.enabled} onClick={() => void setOfficialAddonEnabled(selected, !selected.enabled)}>{selected.enabled ? 'Disable' : 'Enable'}</Button>}{selected.installed && selected.removable && <Button variant="destructive" disabled={busy} onClick={() => void uninstallOfficialAddon(selected)}><Trash2 size={15} /> Uninstall</Button>}</>}{selected.source === 'stremio-import' && <Button variant={selected.enabled ? 'outline' : 'default'} disabled={busy} aria-pressed={selected.enabled} onClick={() => void setOfficialAddonEnabled(selected, !selected.enabled)}>{selected.enabled ? 'Disable' : 'Enable'}</Button>}{selected.source !== 'stremio' && selected.source !== 'stremio-import' && !selected.preview_id && <><Button variant="ghost" disabled title="No verified public link is available"><Copy size={15} /> Share unavailable</Button><Button variant="destructive" disabled={busy} onClick={() => void uninstall(selected)}><Trash2 size={15} /> Uninstall</Button></>}</DialogFooter>
+          <DialogHeader><DialogTitle>{selected.manifest.name} {selected.manifest.version && `v${selected.manifest.version}`}</DialogTitle><DialogDescription>{selected.manifest.description || selected.runtime_note || 'Stremio add-on'}</DialogDescription></DialogHeader>
+          <dl className="addon-detail-list">{[['Manifest URL', revealedUrl || selected.url], ['Types', selected.manifest.types.join(', ')], ['Resources', resources(selected).join(', ')]].map(([key, value]) => <div key={key}><dt>{key}</dt><dd>{value || 'None listed'}</dd></div>)}</dl>
+          {selected.managed && <Button variant="ghost" disabled={!!busy} onClick={() => void run('reveal', async () => {
+            setRevealedUrl(revealedUrl ? '' : (await (await request(`/api/addons/installed/${selected.instance_id}/private-url`)).json()).url)
+          })}><Eye />{revealedUrl ? 'Hide private link' : 'Reveal private link'}</Button>}
+          {selected.preview_id && <p className="addon-third-party-notice">Only install providers you trust. They can see your IP address and media requests.</p>}
+          {selected.manifest.behaviorHints?.configurationRequired && <p>Configure this add-on and paste its personal install link.</p>}
+          {alert}
+          <DialogFooter><Button variant="outline" disabled={!!busy} onClick={close}>Cancel</Button>{actions(selected, true)}</DialogFooter>
         </>}
       </DialogContent>
     </Dialog>

@@ -1,6 +1,6 @@
 """Base addon abstractions and reusable HTTP behavior."""
 from abc import ABC, abstractmethod
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urlsplit, urlunsplit
 
 from .models import StreamInfo
 from .cloudscraper_client import addon_get_streams
@@ -13,6 +13,10 @@ class BaseAddon(ABC):
     base_url: str = ""
     api_key: str | None = None
     enabled: bool = True
+    source_ref: str | None = None
+    transport_url: str | None = None
+    experimental: bool = False
+    manifest: dict | None = None
 
     @abstractmethod
     def get_url(self, api_key: str | None = None) -> str:
@@ -26,10 +30,9 @@ class BaseAddon(ABC):
 
     def query_stream_url(self, type_: str, id_: str) -> str:
         """Build the stream query URL."""
-        base_url = self.get_url(self.api_key).rstrip("/")
-        if base_url.endswith("/manifest.json"):
-            base_url = base_url.removesuffix("/manifest.json")
-        return f"{base_url}/stream/{type_}/{id_}.json"
+        parts = urlsplit(self.get_url(self.api_key))
+        path = parts.path.rstrip('/').removesuffix('/manifest.json').rstrip('/')
+        return urlunsplit((parts.scheme, parts.netloc, f'{path}/stream/{type_}/{id_}.json', parts.query, ''))
 
     def fetch_streams(self, url: str) -> list[dict]:
         """Fetch raw streams from an addon URL via cloudscraper."""
@@ -46,7 +49,7 @@ class BaseAddon(ABC):
                 title=stream.get("title"),
                 addon_name=self.name,
                 filename=(stream.get("behaviorHints") or {}).get("filename"),
-                addon_url=self.get_url(None),
+                addon_url=self.source_ref or self.get_url(None),
                 sources=stream.get("sources"),
                 seeders=_stream_seeders(stream),
                 imdb_id=_stream_imdb_id(stream),
@@ -328,7 +331,9 @@ class UrlAddon(HttpAddon):
     """
 
     def __init__(self, url: str):
-        self._base_url = url.rstrip("/").replace("/manifest.json", "")
+        parts = urlsplit(url)
+        path = parts.path.rstrip('/').removesuffix('/manifest.json').rstrip('/')
+        self._base_url = urlunsplit((parts.scheme, parts.netloc, path, parts.query, ''))
         self.name = self._name_from_url(self._base_url)
         self.enabled = is_addon_url_enabled(self._base_url)
 

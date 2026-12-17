@@ -14,7 +14,8 @@ _ass.preflight_discover_working_addons = MagicMock(return_value=[])
 
 
 @pytest.fixture(autouse=True)
-def isolate_personal_stremio_imports(monkeypatch):
+def isolate_personal_stremio_imports(monkeypatch, tmp_path):
     from py_stremio.components.addons import factory
 
+    monkeypatch.setenv("PY_STREMIO_REPORT_DIR", str(tmp_path / "report"))
     monkeypatch.setattr(factory, "stremio_imports_path", lambda: Path("/__py_stremio_test_stremio_imports__"))

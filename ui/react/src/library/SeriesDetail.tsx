@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { ArrowLeft, ArrowDownToLine, Check, ChevronLeft, ChevronRight, Eye, EyeOff, Play, RotateCcw, Trash2 } from 'lucide-react'
+import { ArrowLeft, Check, ChevronLeft, ChevronRight, Eye, EyeOff, Play, RotateCcw, Trash2 } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -7,8 +7,8 @@ import { Progress } from '@/components/ui/progress'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
-import { consumeSourceSearch } from './sourceSearch'
-import type { EpisodeDetails, EpisodeHistory, LibraryEntry, SeriesSummary, SourceGroup } from './types'
+import { SourcePicker } from './SourcePicker'
+import type { EpisodeDetails, EpisodeHistory, LibraryEntry, SeriesSummary } from './types'
 
 type Props = {
   series: SeriesSummary
@@ -20,7 +20,7 @@ type Props = {
   onBack: () => void
   onSelectSeason: (season: LibraryEntry) => void
   onSetWatched: (episodes: number[], watched: boolean) => void
-  onRedownload: (season: LibraryEntry, episode: number) => void
+  onRedownload: (season: LibraryEntry, episode: number, addonUrl?: string) => void
   onDownloadFromSource: (season: LibraryEntry, episode: number, addonUrl: string) => void
   onDeleteFile: (season: LibraryEntry, episode: number) => void
   sourceDownloadBusy: boolean
@@ -46,11 +46,6 @@ export function SeriesDetail({
   const [episodeSearch, setEpisodeSearch] = useState('')
   const [selectedEpisodeNumber, setSelectedEpisodeNumber] = useState<number | null>(initialEpisode ?? null)
   const [sourceEpisode, setSourceEpisode] = useState<number | null>(initialEpisode ?? null)
-  const [sourceFilter, setSourceFilter] = useState('all')
-  const [selectedAddon, setSelectedAddon] = useState<string | null>(null)
-  const [sources, setSources] = useState<SourceGroup[]>([])
-  const [sourcesLoading, setSourcesLoading] = useState(false)
-  const [sourcesError, setSourcesError] = useState<string | null>(null)
   const [episodeDetailsState, setEpisodeDetailsState] = useState<{ seasonId: number; episodes: EpisodeDetails[] } | null>(null)
   const [audioLanguage, setAudioLanguage] = useState('')
   const [subtitleLanguages, setSubtitleLanguages] = useState<string[] | null>(null)
@@ -73,38 +68,6 @@ export function SeriesDetail({
       .catch(() => { if (!controller.signal.aborted) setEpisodeDetailsState({ seasonId: selectedSeasonId, episodes: [] }) })
     return () => controller.abort()
   }, [selectedSeasonId, token])
-  useEffect(() => {
-    if (selectedSeasonId == null || sourceEpisode == null) return
-    const controller = new AbortController()
-    const headers = new Headers()
-    if (token) headers.set('Authorization', `Bearer ${token}`)
-    setSources([])
-    setSourcesError(null)
-    setSourceFilter('all')
-    setSelectedAddon(null)
-    setSourcesLoading(true)
-    void consumeSourceSearch(
-      `/api/library/season/${selectedSeasonId}/sources/stream?episode=${sourceEpisode}`,
-      headers,
-      controller.signal,
-      (event) => {
-        if (event.type === 'search_started') {
-          setSources(event.providers.map((provider) => ({ ...provider, status: 'pending', streams: [] })))
-        } else if (event.type === 'provider_result') {
-          setSources((current) => current.map((source) => source.addon_url === event.addon_url
-            ? { ...source, status: event.status, streams: event.streams }
-            : source))
-        } else if (event.type === 'search_error') {
-          setSourcesError(event.message)
-        }
-      },
-    ).catch((error: unknown) => {
-      if (!controller.signal.aborted) setSourcesError(error instanceof Error ? error.message : 'Could not find available sources.')
-    }).finally(() => {
-      if (!controller.signal.aborted) setSourcesLoading(false)
-    })
-    return () => controller.abort()
-  }, [selectedSeasonId, sourceEpisode, token])
   const saveLanguagePreferences = async () => {
     setSavingLanguagePreferences(true)
     try {
@@ -175,10 +138,6 @@ export function SeriesDetail({
   const activeEpisodeUpcoming = selectedEpisode !== null && isUpcomingEpisode(selectedEpisode)
   const selectedSourceEpisode = sourceEpisode == null ? null : episodeDetails.find((item) => item.episode === sourceEpisode)
   const selectedSeasonIndex = orderedSeasons.findIndex((season) => season.id === selectedSeason?.id)
-  const sourceProviders = sourceFilter === 'all' ? sources.filter((source) => source.streams.length > 0) : sources.filter((source) => source.addon_url === sourceFilter)
-  const sourceCount = sourceProviders.reduce((count, source) => count + source.streams.length, 0)
-  const pendingSourceCount = sources.filter((source) => source.status === 'pending').length
-  const failedSourceCount = sources.filter((source) => source.status === 'error').length
   const renderEpisodeRow = (episode: number, season: LibraryEntry) => {
     const file = history?.files.find((item) => item.episode === episode && !item.is_part)
     const failed = !file && history?.attempts.some((attempt) => attempt.episode === episode && attempt.success === 0)
@@ -236,7 +195,7 @@ export function SeriesDetail({
                   : 'No completed file yet. Search the configured add-ons to download this episode.'}</p>}
                 <div className="selected-episode-actions">
                   <Button variant="outline" size="sm" disabled={selectedEpisode === null || activeEpisodeUpcoming} onClick={() => onSetWatched([selectedEpisode], !activeWatched)}>{activeWatched ? <EyeOff data-icon="inline-start" size={14} /> : <Eye data-icon="inline-start" size={14} />}{activeWatched ? 'Mark unwatched' : 'Mark watched'}</Button>
-                  {activeEpisodeUpcoming ? <Button size="sm" disabled>Upcoming</Button> : <Button size="sm" disabled={busyEpisode === selectedEpisode || sourceDownloadBusy} onClick={() => activeFile ? onRedownload(selectedSeason, selectedEpisode) : showEpisodeSources(selectedEpisode)}>{activeFile ? <RotateCcw data-icon="inline-start" size={14} /> : <Play data-icon="inline-start" size={14} />}{busyEpisode === selectedEpisode ? 'Queued…' : activeFile ? 'Re-download' : 'Find a source'}</Button>}
+                  {activeEpisodeUpcoming ? <Button size="sm" disabled>Upcoming</Button> : <Button size="sm" disabled={busyEpisode === selectedEpisode || sourceDownloadBusy} onClick={() => showEpisodeSources(selectedEpisode)}>{activeFile ? <RotateCcw data-icon="inline-start" size={14} /> : <Play data-icon="inline-start" size={14} />}{busyEpisode === selectedEpisode ? 'Queued…' : activeFile ? 'Re-download' : 'Find a source'}</Button>}
                   {activeFile && <Button variant="destructive" size="sm" disabled={busyEpisode === selectedEpisode} onClick={() => onDeleteFile(selectedSeason, selectedEpisode)}><Trash2 data-icon="inline-start" size={14} />Delete file</Button>}
                 </div>
               </div>
@@ -246,33 +205,11 @@ export function SeriesDetail({
 
         <aside className={`series-episode-browser${sourceEpisode !== null ? ' is-source-picker' : ''}`} aria-label={sourceEpisode === null ? 'Season and episode browser' : 'Episode sources'}>
           {sourceEpisode !== null && selectedSeason ? <>
-            <div className="source-browser-heading">
-              <Button variant="ghost" size="icon-sm" aria-label="Back to episode list" onClick={() => setSourceEpisode(null)}><ChevronLeft /></Button>
-              <strong>S{String(selectedSeason.season).padStart(2, '0')}E{String(sourceEpisode).padStart(2, '0')} · {selectedSourceEpisode?.title || `Episode ${sourceEpisode}`}</strong>
-              <span>{sourcesLoading ? `${pendingSourceCount} add-ons are still loading` : `${sourceCount} streams${failedSourceCount ? ` · ${failedSourceCount} failed` : ''}`}</span>
-            </div>
-            <div className="source-browser-filter">
-              <Select value={sourceFilter} onValueChange={(value) => setSourceFilter(value || 'all')}>
-                <SelectTrigger aria-label="Filter sources by add-on"><SelectValue /></SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="all">All</SelectItem>
-                  {sources.filter((source) => source.streams.length > 0 || source.status === 'pending').map((source) => <SelectItem key={source.addon_url} value={source.addon_url}>{source.name}</SelectItem>)}
-                </SelectContent>
-              </Select>
-            </div>
-            {sourcesError && <p className="source-browser-message" role="alert">{sourcesError}</p>}
-            {!sourcesError && sourceCount === 0 && <p className="source-browser-message">{sourceFilter === 'all'
-              ? sourcesLoading ? 'Searching available add-ons…' : 'No sources found for this episode.'
-              : sources.find((source) => source.addon_url === sourceFilter)?.status === 'pending' ? 'Searching this add-on…' : 'No streams from this add-on.'}</p>}
-            <div className="episode-source-results">
-              {sourceProviders.map((source) => <section className={`episode-source-group${selectedAddon === source.addon_url ? ' is-selected' : ''}`} key={source.addon_url}>
-                <div className="episode-source-provider"><strong>{source.name}</strong><Badge variant="outline">{source.streams.length} {source.streams.length === 1 ? 'stream' : 'streams'}</Badge></div>
-                {source.streams.map((stream, index) => <article className="episode-source-row" key={`${source.addon_url}-${stream.title}-${index}`}>
-                  <div className="episode-source-copy"><strong>{stream.quality}</strong><span>{stream.title}</span><small>{[stream.seeders != null ? `${stream.seeders} seeders` : '', stream.audio_tracks.length ? `Audio ${stream.audio_tracks.map((track) => track.language ?? track.lang ?? 'unknown').join(', ')}` : '', stream.subtitle_tracks.length ? `Subtitles ${stream.subtitle_tracks.map((track) => track.language ?? track.lang ?? 'unknown').join(', ')}` : ''].filter(Boolean).join(' · ')}</small></div>
-                  <Button className="episode-source-download" size="icon-sm" aria-label={`Download from ${source.name}`} disabled={sourceDownloadBusy || busyEpisode === sourceEpisode} onClick={() => { setSelectedAddon(source.addon_url); onDownloadFromSource(selectedSeason, sourceEpisode, source.addon_url) }}><ArrowDownToLine size={15} /></Button>
-                </article>)}
-              </section>)}
-            </div>
+            <SourcePicker key={`${selectedSeason.id}:${sourceEpisode}`} token={token}
+              url={`/api/library/season/${selectedSeason.id}/sources/stream?episode=${sourceEpisode}`}
+              title={`S${String(selectedSeason.season).padStart(2, '0')}E${String(sourceEpisode).padStart(2, '0')} · ${selectedSourceEpisode?.title || `Episode ${sourceEpisode}`}`}
+              busy={sourceDownloadBusy || busyEpisode === sourceEpisode} onBack={() => setSourceEpisode(null)}
+              onDownload={url => activeFile ? onRedownload(selectedSeason, sourceEpisode, url) : onDownloadFromSource(selectedSeason, sourceEpisode, url)} />
           </> : <>
             <div className="browser-topline"><span>EPISODES</span><Badge variant="outline">{series.seasons.length} seasons</Badge></div>
             {orderedSeasons.length > 0 ? <div className="season-picker">

@@ -141,6 +141,9 @@ def _job_log_context():
 
 
 def run() -> None:
+    from py_stremio.components.errors import install_uncaught_exception_hooks
+
+    install_uncaught_exception_hooks()
     overrides = _apply_cli_env_overrides()
     if "--show-config" in sys.argv:
         _print_resolved_config()
@@ -180,6 +183,9 @@ def _cron_speed_percent() -> int:
 
 def run_cron() -> None:
     """Cron-friendly entry point using the same AppService path as py-stremio."""
+    from py_stremio.components.errors import install_uncaught_exception_hooks
+
+    install_uncaught_exception_hooks()
     overrides = _apply_cli_env_overrides()
     if "--show-config" in sys.argv:
         _print_resolved_config()
@@ -198,6 +204,9 @@ def run_cron() -> None:
 
 def run_api() -> None:
     """Start the optional local dashboard API."""
+    from py_stremio.components.errors import install_uncaught_exception_hooks
+
+    install_uncaught_exception_hooks()
     try:
         import uvicorn
     except ImportError as exc:
@@ -213,6 +222,8 @@ def run_api() -> None:
         "py_stremio.api.main:app",
         host=host,
         port=port,
+        log_level=os.environ.get("PY_STREMIO_API_LOG_LEVEL", "info").lower(),
+        access_log=True,
         reload=os.environ.get("PY_STREMIO_API_RELOAD", "false").lower() in ("1", "true", "yes"),
     )
 

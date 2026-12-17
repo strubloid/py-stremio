@@ -5,6 +5,8 @@
   "type": "module",
   "scripts": {
     "dev": "node scripts/dev.mjs",
+    "start-b": "node scripts/service.mjs run backend",
+    "start-f": "node scripts/service.mjs run frontend",
     "start-backend": "node scripts/service.mjs start backend",
     "start-frontend": "node scripts/service.mjs start frontend",
     "stop-backend": "node scripts/service.mjs stop backend",

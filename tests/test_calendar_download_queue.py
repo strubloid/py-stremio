@@ -16,7 +16,6 @@ def test_calendar_update_catches_up_and_does_not_repeat_completed_episode(tmp_pa
     monkeypatch.setenv("PY_STREMIO_DB", str(tmp_path / "episode-queue.sqlite"))
     monkeypatch.setattr("py_stremio.storage.compat._storage_backend", "sqlite")
     monkeypatch.setattr(settings, "ROOT_FOLDER", tmp_path / "media")
-    monkeypatch.setattr(settings, "CALENDAR_RELEASE_GRACE_HOURS", 0)
     monkeypatch.setattr(settings, "MIN_COMPLETED_VIDEO_SIZE_MB", 0)
     monkeypatch.setattr(settings, "VALIDATE_DOWNLOAD_STRUCTURE", False)
     close_connection()
@@ -43,7 +42,7 @@ def test_calendar_update_catches_up_and_does_not_repeat_completed_episode(tmp_pa
             "is_part": False,
         })
     upsert_files("season", season_id, existing_files)
-    release_at = (datetime.now(timezone.utc) - timedelta(days=40)).isoformat()
+    release_at = (datetime.now(timezone.utc) - timedelta(hours=12)).isoformat()
     monkeypatch.setattr(calendar, "get_series_calendar_episodes", lambda _imdb: [{
         "season": 1,
         "episode": 3,
@@ -273,7 +272,6 @@ def test_concurrent_calendar_updates_claim_episode_once(tmp_path, monkeypatch):
     monkeypatch.setenv("PY_STREMIO_DB", str(tmp_path / "calendar-concurrency.sqlite"))
     monkeypatch.setattr("py_stremio.storage.compat._storage_backend", "sqlite")
     monkeypatch.setattr(settings, "ROOT_FOLDER", tmp_path / "media")
-    monkeypatch.setattr(settings, "CALENDAR_RELEASE_GRACE_HOURS", 0)
     monkeypatch.setattr(settings, "MIN_COMPLETED_VIDEO_SIZE_MB", 0)
     monkeypatch.setattr(settings, "VALIDATE_DOWNLOAD_STRUCTURE", False)
     close_connection()

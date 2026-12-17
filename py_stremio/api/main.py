@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any, Literal
 from uuid import uuid4
 
-from fastapi import BackgroundTasks, FastAPI, Header, HTTPException, Query, Response, WebSocket, WebSocketDisconnect
+from fastapi import BackgroundTasks, FastAPI, Header, HTTPException, Query, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -38,18 +38,20 @@ _addon_previews: dict[str, tuple[float, str, dict]] = {}
 _active_addon_id_key = secrets.token_bytes(32)
 
 
+@app.exception_handler(Exception)
+async def log_unhandled_api_exception(request: Request, exception: Exception) -> JSONResponse:
+    from py_stremio.components.errors import report_error
+
+    report_error(
+        context=f"api_request({request.method} {request.url.path})",
+        exception=exception,
+        url=str(request.url),
+    )
+    return JSONResponse(status_code=500, content={"detail": "Internal server error"})
+
+
 def _active_addon_id(url: str) -> str:
     return hmac.new(_active_addon_id_key, url.encode("utf-8"), hashlib.sha256).hexdigest()[:32]
-
-
-def _addon_identity_url(url: str) -> str:
-    from urllib.parse import urlsplit, urlunsplit
-
-    parts = urlsplit(url)
-    path = parts.path.rstrip("/")
-    if path.endswith("/manifest.json"):
-        path = path.removesuffix("/manifest.json").rstrip("/")
-    return urlunsplit((parts.scheme, parts.netloc, path, parts.query, ""))
 
 
 def _display_addon_url(url: str) -> str:
@@ -94,6 +96,7 @@ class AddSeasonRequest(BaseModel):
 class RedownloadRequest(BaseModel):
     kind: Literal["season", "movie"]
     episode: int | None = Field(default=None, ge=1)
+    addon_url: str | None = Field(default=None, max_length=2048)
 
 
 class LibraryDownloadRequest(BaseModel):
@@ -116,7 +119,7 @@ class AddonPreviewRequest(BaseModel):
 
 class AddonInstallRequest(BaseModel):
     preview_id: str
-    collection: Literal["local", "stremio"] = "local"
+    collection: Literal["local", "stremio"] = "stremio"
 
 
 class StremioAddonEnabledRequest(BaseModel):
@@ -138,11 +141,15 @@ class OfficialAddonStateEntry(BaseModel):
 class AddonCollectionDocument(BaseModel):
     format: Literal["py-stremio-addon-collection"]
     version: Literal[1]
-    stremio_imports: list[str] = Field(max_length=200)
-    user_addons: list[AddonCollectionEntry] = Field(max_length=200)
+    stremio_imports: list[str] = Field(max_length=2000)
+    user_addons: list[AddonCollectionEntry] = Field(max_length=2000)
     official_addons: list[OfficialAddonStateEntry] = Field(max_length=20)
-    disabled_sources: list[str] = Field(max_length=500)
+    disabled_sources: list[str] = Field(max_length=2000)
     local_inventory: str = Field(max_length=1_000_000)
+
+
+class RealDebridComparison(BaseModel):
+    key: SecretStr
 
 
 class SettingsUpdate(BaseModel):
@@ -182,9 +189,11 @@ def _decode_json(value: str | None, fallback):
 
 @app.on_event("startup")
 def initialize_catalog() -> None:
+    from py_stremio.components.errors import install_uncaught_exception_hooks
     from py_stremio.storage.db import init_db
     from py_stremio.services.preferences import load_saved_preferences
 
+    install_uncaught_exception_hooks()
     init_db()
     load_saved_preferences()
 
@@ -945,7 +954,7 @@ def set_watched(
     return {"owner_id": owner_id, "kind": request.kind, "episodes": request.episodes, "watched": request.watched}
 
 
-def _run_redownload(owner_id: int, kind: str, episode: int | None, job_key: str) -> None:
+def _run_redownload(owner_id: int, kind: str, episode: int | None, job_key: str, addon_url: str | None = None) -> None:
     from py_stremio.storage.catalog import record_job_run
     from py_stremio.storage.db import fetchall, fetchone
 
@@ -991,11 +1000,11 @@ def _run_redownload(owner_id: int, kind: str, episode: int | None, job_key: str)
         if kind == "season":
             from py_stremio.components.download.processing import process_season_folder
 
-            result = process_season_folder(folder, max_workers=1, quiet_output=True, force_episode=episode)
+            result = process_season_folder(folder, max_workers=1, quiet_output=True, force_episode=episode, selected_addon=addon_url)
         else:
             from py_stremio.components.download.processing import process_movie_folder
 
-            result = process_movie_folder(folder, force_redownload=True)
+            result = process_movie_folder(folder, force_redownload=True, selected_addon=addon_url)
         if result.get("downloaded", 0):
             status = "ok"
             for _original, backup in backups:
@@ -1011,8 +1020,9 @@ def _run_redownload(owner_id: int, kind: str, episode: int | None, job_key: str)
 
         EnsureFreshService().run(quiet=True)
     except Exception as exc:
-        from py_stremio.components.errors.error_reporter import redact_url
+        from py_stremio.components.errors import report_error, redact_url
 
+        report_error(context="api_redownload", exception=exc)
         detail = redact_url(str(exc))
         for original, backup in backups:
             if backup.exists() and not original.exists():
@@ -1049,6 +1059,8 @@ def redownload_episode(
         raise HTTPException(status_code=422, detail="Movies do not have episode numbers")
     elif fetchone("SELECT id FROM movies WHERE id=?", (owner_id,)) is None:
         raise HTTPException(status_code=404, detail="Movie not found")
+    if request.addon_url:
+        _check_selected_source(request.addon_url, request.kind, owner_id, request.episode)
     job_key = f"redownload:{request.kind}:{owner_id}:{request.episode or 0}"
     with _job_lock:
         if any(key in _active_jobs for key in ("download", "download-quick")) or any(key.startswith("redownload:") for key in _active_jobs):
@@ -1056,7 +1068,7 @@ def redownload_episode(
         if job_key in _active_jobs:
             raise HTTPException(status_code=409, detail="This item is already being re-downloaded")
         _active_jobs[job_key] = {"job": "redownload", "status": "queued", "started_at": datetime.now(timezone.utc).isoformat()}
-    background_tasks.add_task(_run_redownload, owner_id, request.kind, request.episode, job_key)
+    background_tasks.add_task(_run_redownload, owner_id, request.kind, request.episode, job_key, request.addon_url)
     return {"job": "redownload", "status": "queued", "owner_id": owner_id, "episode": request.episode}
 
 
@@ -1070,7 +1082,7 @@ def addons(authorization: str | None = Header(default=None)) -> dict:
     items = []
     for row in fetchall("SELECT * FROM addons ORDER BY downloads_completed DESC, url"):
         item = dict(row)
-        item["url"] = redact_url(item["url"])
+        item["url"] = _display_addon_url(item["url"])
         item["last_error"] = redact_url(item["last_error"])
         items.append(item)
     return {"addons": items}
@@ -1091,131 +1103,62 @@ def remove_failed_addon(addon_id: int, authorization: str | None = Header(defaul
     return {"id": addon_id, "status": "disabled"}
 
 
+def _configure_url(url: str, manifest: dict) -> str | None:
+    from urllib.parse import urlsplit
+    from py_stremio.components.addons.stremio_directory import directory
+
+    hints = manifest.get('behaviorHints') or {}
+    if not url.startswith('https://') or not (hints.get('configurable') or hints.get('configurationRequired')):
+        return None
+    if url in directory():
+        return url.removesuffix('/manifest.json') + '/configure'
+    parts = urlsplit(url)
+    for public_url, meta in directory().items():
+        if meta['id'] == manifest['id'] and parts.netloc == urlsplit(public_url).netloc:
+            return public_url.removesuffix('/manifest.json') + '/configure'
+    return f'https://{parts.netloc}/configure'
+
+
 @app.get("/api/addons/installed")
 def installed_addons(authorization: str | None = Header(default=None)) -> dict:
     _authorize(authorization)
-    from py_stremio.components.addons.management import list_installed
-    from py_stremio.components.addons.official_addons import list_official_addons
-    from py_stremio.components.errors.error_reporter import redact_url
-    from py_stremio.components.errors.error_reporter import redact_url
-    from py_stremio.components.addons.factory import (
-        create_addon_manager,
-        load_addons_from_file,
-        load_stremio_import_urls,
-    )
-    from py_stremio.components.addons.manager import _addon_url
-    from py_stremio.components.addons.base import UrlAddon
-    from py_stremio.components.addons.stremio_directory import directory_addon_name
-    from py_stremio.components.addons.paths import custom_addons_path, stremio_addons_path
-    from py_stremio.components.stremio.stremio_url import normalize_manifest_url
-    from py_stremio.storage.catalog import get_disabled_addon_urls
+    from py_stremio.components.addons.factory import stremio_sources
 
-    descriptors = list_installed()
-    by_transport = {_addon_identity_url(item["transport_url"]): item for item in descriptors}
-    official_addons = list_official_addons()
-    official_identities = {_addon_identity_url(item["transport_url"]) for item in official_addons}
-    imported_providers = []
-    imported_urls = load_stremio_import_urls()
-    for source_url in imported_urls:
-        provider = UrlAddon(source_url)
-        provider_url = _addon_url(provider)
-        identity = _addon_identity_url(provider_url)
-        if identity in official_identities or identity in by_transport:
-            continue
-        imported_providers.append((source_url, provider, provider_url, identity))
-    imported_identities = {identity for _source_url, _provider, _provider_url, identity in imported_providers}
-    disabled_urls = {normalize_manifest_url(url) for url in get_disabled_addon_urls()}
-    stremio_inventory_identities = {
-        _addon_identity_url(url)
-        for url in [*load_addons_from_file(stremio_addons_path()), *imported_urls]
-    }
-    local_inventory_identities = {
-        _addon_identity_url(url) for url in load_addons_from_file(custom_addons_path())
-    }
-    items = [{
-        "instance_id": f"stremio:{item['id']}",
-        "url": redact_url(item["transport_url"]),
-        "source": "stremio",
-        "category": item["category"],
-        "managed": False,
-        "protected": item["protected"],
-        "removable": item["removable"],
-        "enabled": item["enabled"],
-        "installed": item["installed"],
-        "runtime_note": item.get("runtime_note"),
-        "manifest": item["manifest"],
-    } for item in official_addons]
-    items.extend([{
-        "instance_id": item["instance_id"],
-        "url": _display_addon_url(item["transport_url"]),
-        "source": "stremio-user" if item["source"] == "stremio" else "manual",
-        "category": "stremio" if item["source"] == "stremio" else "local",
-        "managed": True,
-        "protected": False,
-        "removable": True,
-        "enabled": True,
-        "installed": True,
-        "manifest": item["manifest"],
-    } for item in descriptors])
-    for source_url, provider, provider_url, identity in imported_providers:
-        directory_name = directory_addon_name(provider_url)
-        items.append({
-            "instance_id": f"stremio-import:{_active_addon_id(provider_url)}",
-            "url": redact_url(source_url),
-            "source": "stremio-import",
-            "category": "stremio",
-            "managed": False,
-            "protected": True,
-            "removable": False,
-            "enabled": normalize_manifest_url(provider_url) not in disabled_urls and provider.enabled,
-            "installed": True,
-            "runtime_note": "Imported from your credential-free Stremio export.",
-            "manifest": {
-                "id": f"stremio.import.{_active_addon_id(provider_url)}",
-                "name": directory_name or provider.name,
-                "types": ["movie", "series"],
-                "resources": ["stream"],
-                "description": "Registered from the local Stremio export inventory.",
-                "behaviorHints": {"configurable": False, "configurationRequired": False},
-            },
-        })
-    for addon in create_addon_manager().addons:
-        url = _addon_url(addon)
-        identity = _addon_identity_url(url)
-        if (
-            identity in by_transport
-            or identity in official_identities
-            or identity in imported_identities
-            or normalize_manifest_url(url) in disabled_urls
-        ):
-            continue
-        addon_type = type(addon)
-        category = "stremio" if identity in stremio_inventory_identities else (
-            "local" if identity in local_inventory_identities else "builtin"
-        )
-        addon_name = getattr(addon, "name", addon_type.__name__)
-        if category == "stremio":
-            addon_name = directory_addon_name(url) or addon_name
-        items.append({
-            "instance_id": _active_addon_id(url),
-            "url": _display_addon_url(url),
-            "source": "custom" if addon_type.__name__ == "UrlAddon" else "application",
-            "category": category,
-            "managed": False,
-            "protected": False,
-            "removable": True,
-            "enabled": True,
-            "installed": True,
-            "manifest": {
-                "id": f"{addon_type.__module__}.{addon_type.__name__}",
-                "name": addon_name,
-                "types": ["movie", "series"],
-                "resources": ["stream"],
-                "description": "Registered in py-stremio's active stream provider registry.",
-                "behaviorHints": {"configurable": False, "configurationRequired": False},
-            },
-        })
+    items = []
+    for row in stremio_sources(include_available=True):
+        url = row['transport_url']
+        item = {key: row[key] for key in ('instance_id', 'official', 'managed', 'protected', 'removable',
+                                          'enabled', 'installed', 'runtime_note', 'manifest')}
+        item.update(category='stremio', source='stremio', url=url if row['public'] else _display_addon_url(url))
+        item['configure_url'] = _configure_url(url, item['manifest'])
+        items.append(item)
     return {"addons": items}
+
+
+@app.post('/api/addons/refresh')
+def refresh_addon_directory(authorization: str | None = Header(default=None)) -> dict:
+    _authorize(authorization)
+    import httpx
+    from py_stremio.components.addons.stremio_directory import refresh_directory
+
+    try:
+        return {'count': refresh_directory()}
+    except (OSError, ValueError, KeyError, TypeError, httpx.HTTPError):
+        raise HTTPException(status_code=502, detail='Could not refresh the directory. Using the saved catalog.') from None
+
+
+@app.put('/api/addons/installed/{instance_id}')
+def set_addon_enabled(instance_id: str, request: StremioAddonEnabledRequest,
+                      authorization: str | None = Header(default=None)) -> dict:
+    _authorize(authorization)
+    from py_stremio.components.addons.factory import stremio_sources
+    from py_stremio.components.addons.management import set_enabled
+
+    for row in stremio_sources():
+        if row['instance_id'] == instance_id and row['installed'] and not row['official']:
+            set_enabled(row['transport_url'], request.enabled)
+            return {'instance_id': instance_id, 'enabled': request.enabled}
+    raise HTTPException(status_code=404, detail='Installed add-on not found.')
 
 
 @app.get("/api/addons/export")
@@ -1371,7 +1314,9 @@ def preview_addon(request: AddonPreviewRequest, authorization: str | None = Head
             _addon_previews.pop(key, None)
     from py_stremio.components.addons.management import list_installed
     already_installed = any(item["transport_url"] == url for item in list_installed())
-    return {"preview_id": preview_id, "url": _display_addon_url(url), "manifest": manifest, "already_installed": already_installed}
+    from py_stremio.components.addons.stremio_directory import directory
+    return {'preview_id': preview_id, 'url': url if url in directory() else _display_addon_url(url),
+            'manifest': manifest, 'already_installed': already_installed, 'configure_url': _configure_url(url, manifest)}
 
 
 @app.post("/api/addons/install")
@@ -1382,10 +1327,9 @@ def install_addon(request: AddonInstallRequest, authorization: str | None = Head
         raise HTTPException(status_code=410, detail="This preview expired. Preview the manifest again.")
     _, url, manifest = preview
     if manifest["behaviorHints"]["configurationRequired"]:
-        raise HTTPException(status_code=409, detail="This add-on requires configuration, which is not supported by this dashboard yet.")
+        raise HTTPException(status_code=409, detail="Configure this add-on first, then paste its configured manifest link.")
     from py_stremio.components.addons.management import install
-    source = "stremio" if request.collection == "stremio" else "manual"
-    descriptor = install(url, manifest, source=source)
+    descriptor = install(url, manifest, source="stremio")
     return {
         "instance_id": descriptor["instance_id"],
         "already_installed": descriptor["already_installed"],
@@ -1565,6 +1509,17 @@ def get_settings(authorization: str | None = Header(default=None)) -> dict:
     return get_preferences()
 
 
+@app.post('/api/settings/real-debrid/compare')
+def compare_real_debrid_key(request: RealDebridComparison, authorization: str | None = Header(default=None)) -> dict:
+    _authorize(authorization)
+    from py_stremio.components.configs.app_settings import settings
+
+    active = settings.REAL_DEBRID_API_KEY
+    if not active:
+        raise HTTPException(status_code=409, detail='No Real-Debrid key is configured.')
+    return {'matches': hmac.compare_digest(active.encode(), request.key.get_secret_value().encode())}
+
+
 @app.put("/api/settings")
 def update_settings(
     request: SettingsUpdate,
@@ -1657,6 +1612,9 @@ def _publish_download_report(name: str, report) -> None:
     for entry in getattr(report, "folders", []):
         folder_path = Path(str(entry.get("path") or ""))
         label = f"{folder_path.parent.name} {folder_path.name}" if entry.get("type") == "series" else folder_path.name
+        if entry.get("skipped"):
+            _publish_job_output(name, f"↷ Skipped: {label} · {entry.get('reason') or 'no reason provided'}")
+            continue
         for filename in entry.get("downloaded", []):
             _publish_job_output(name, f"✓ Downloaded: {label} · {filename}")
         failures = entry.get("failed_reasons") or entry.get("failed") or []
@@ -1742,6 +1700,9 @@ def _run_job(name: str, library_item: dict | None = None) -> None:
             from py_stremio.components.reports.output_writer import suppress_all_output
 
             folders = None
+            if library_item is None:
+                folders = service.scanner.scan_only()
+                _publish_job_output(name, f"Found {len(folders)} managed folder(s) to check for downloads")
             if library_item is not None:
                 from py_stremio.storage.db import fetchone
                 from py_stremio.components.library.library_scanner import FolderType, ScannedFolder
@@ -1785,7 +1746,9 @@ def _run_job(name: str, library_item: dict | None = None) -> None:
         elif name == "validate-addons":
             from py_stremio.components.addons.addon_validator import validate_active_addons, validate_and_update
 
-            validate_and_update(track_status=True)
+            from py_stremio.components.addons.paths import custom_addons_path
+            if custom_addons_path().is_file():
+                validate_and_update(track_status=True)
             working, failed = validate_active_addons(
                 on_progress=lambda addon_name, done, total, is_working: _publish_job_output(
                     name,
@@ -1806,8 +1769,9 @@ def _run_job(name: str, library_item: dict | None = None) -> None:
             discover_new_addons()
     except Exception as exc:
         status = "failed"
-        from py_stremio.components.errors.error_reporter import redact_url
+        from py_stremio.components.errors import report_error, redact_url
 
+        report_error(context=f"api_job({name})", exception=exc)
         detail = redact_url(str(exc))
         _publish_job_output(name, f"✗ Job failed: {detail}")
     finally:
@@ -1892,6 +1856,25 @@ def _reject_upcoming_episode(series_id: int, season: int, episode: int) -> None:
         raise HTTPException(status_code=409, detail="This episode has not been released yet")
 
 
+def _check_selected_source(source: str, kind: str, item_id: int, episode: int | None) -> None:
+    from py_stremio.components.addons.factory import create_addon_manager
+    from py_stremio.components.addons.manager import _addon_url, video_providers
+    from py_stremio.components.stremio.stremio_ids import build_stremio_id
+    from py_stremio.storage.db import fetchone
+
+    if kind == 'season':
+        row = fetchone('SELECT series.title, series.imdb_id, seasons.season FROM seasons '
+                       'JOIN series ON series.id=seasons.series_id WHERE seasons.id=?', (item_id,))
+    else:
+        row = fetchone('SELECT title, imdb_id, NULL AS season FROM movies WHERE id=?', (item_id,))
+    if not row:
+        raise HTTPException(status_code=404, detail='Library item not found')
+    video_id = build_stremio_id(row['imdb_id'], row['title'], row['season'], episode)
+    providers = video_providers(create_addon_manager().addons, 'series' if kind == 'season' else 'movie', video_id)
+    if not any(_addon_url(provider) == source for provider in providers):
+        raise HTTPException(status_code=400, detail='This source is no longer enabled for this title. Refresh the sources.')
+
+
 @app.post("/api/library/{kind}/{item_id}/download", status_code=202)
 def start_library_item_download(
     kind: Literal["season", "movie"],
@@ -1912,15 +1895,7 @@ def start_library_item_download(
         raise HTTPException(status_code=409, detail="This library item is disabled")
     addon_url = request.addon_url if request else None
     if addon_url:
-        from py_stremio.components.stremio.stremio_url import normalize_manifest_url
-
-        addon_url = normalize_manifest_url(addon_url)
-        from py_stremio.components.addons.manager import create_addon_manager
-        from py_stremio.components.addons.manager import _addon_url
-
-        configured = {_addon_url(addon) for addon in create_addon_manager().addons}
-        if addon_url not in configured:
-            raise HTTPException(status_code=400, detail="Selected source is not a configured addon")
+        _check_selected_source(addon_url, kind, item_id, request.episode)
     if request and request.episode is not None and kind != "season":
         raise HTTPException(status_code=400, detail="Episode selection only applies to seasons")
     if request and request.episode is not None:
@@ -1938,7 +1913,7 @@ def library_item_sources_stream(
     _authorize(authorization)
     from py_stremio.storage.db import fetchone
     from py_stremio.components.addons.factory import create_addon_manager
-    from py_stremio.components.addons.manager import _addon_url
+    from py_stremio.components.addons.manager import _addon_url, video_providers
     from py_stremio.components.stremio.stremio_ids import build_stremio_id
 
     if kind == "season":
@@ -1961,6 +1936,7 @@ def library_item_sources_stream(
         stremio_id = build_stremio_id(row["imdb_id"], row["title"], None, None)
 
     manager = create_addon_manager()
+    manager.addons = video_providers(manager.addons, kind_name, stremio_id)
     names = {_addon_url(addon): addon.name for addon in manager.addons}
     urls = {_addon_url(addon): addon for addon in manager.addons}
     search_id = str(uuid4())
@@ -2039,13 +2015,14 @@ def library_item_sources(
 
     if kind == "season":
         row = fetchone(
-            "SELECT series.title AS title, series.imdb_id AS imdb_id, seasons.season AS season FROM seasons JOIN series ON series.id=seasons.series_id WHERE seasons.id=?",
+            "SELECT series.id AS series_id, series.title AS title, series.imdb_id AS imdb_id, seasons.season AS season FROM seasons JOIN series ON series.id=seasons.series_id WHERE seasons.id=?",
             (item_id,),
         )
         if row is None:
             raise HTTPException(status_code=404, detail="Library item not found")
         if episode is None:
             raise HTTPException(status_code=400, detail="An episode number is required for a season source search")
+        _reject_upcoming_episode(row['series_id'], row['season'], episode)
         kind_name = "series"
         stremio_id = build_stremio_id(row["imdb_id"], row["title"], row["season"], episode)
     else:
@@ -2161,7 +2138,10 @@ async def progress(websocket: WebSocket) -> None:
                 event = await asyncio.wait_for(queue.get(), timeout=20)
                 await websocket.send_json(event)
         except asyncio.TimeoutError:
-            await websocket.send_json({"type": "keepalive"})
+            try:
+                await websocket.send_json({"type": "keepalive"})
+            except WebSocketDisconnect:
+                return
         except WebSocketDisconnect:
             return
 
@@ -2181,6 +2161,7 @@ def dashboard() -> FileResponse:
 @app.get("/movies", include_in_schema=False)
 @app.get("/settings", include_in_schema=False)
 @app.get("/download", include_in_schema=False)
+@app.get("/addons", include_in_schema=False)
 @app.get("/news", include_in_schema=False)
 def library_dashboard() -> FileResponse:
     return dashboard()

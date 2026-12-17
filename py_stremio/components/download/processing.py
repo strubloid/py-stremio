@@ -106,7 +106,10 @@ class SeasonFolderTask:
     # run because the next attempt may find a free slot in the per-host
     # window — the negative result is transient, not structural.
     preflight_indeterminate: bool = False
-    strict_addon: bool = False
+    # Addon the user explicitly picked in the source list. It is queried
+    # first, but a failure must not end the attempt: the remaining addons
+    # are still searched so an offline favourite cannot block a download.
+    priority_addon: str | None = None
     # Episodes whose .part file is on disk when the run starts. They
     # are already at the head of ``missing_episodes`` thanks to the
     # resume-first ordering in ``setup_season_folder``, but tracking
@@ -170,45 +173,49 @@ def _save_verified_server_urls(config, config_path: Path, urls: list[str] | None
     return servers
 
 
-def _upcoming_calendar_episodes(
+def _calendar_episode_window(
     folder_path: Path,
     season: int,
     episode_count: int | None = None,
-) -> set[int]:
-    """Return episodes outside the complete calendar's current download window."""
+) -> tuple[set[int], set[int]]:
+    """Return released and blocked episodes, including releases newer than folder metadata."""
     from py_stremio.storage.db import fetchall, fetchone, get_db_path, init_db
 
     database = get_db_path()
     if not database.is_file():
-        return set()
+        return set(), set()
     root_folder = getattr(settings, "ROOT_FOLDER", None)
     if root_folder is None:
-        return set()
+        return set(), set()
     try:
         series_path = folder_path.parent.relative_to(root_folder).as_posix()
     except ValueError:
-        return set()
+        return set(), set()
 
-    cutoff = datetime.now(timezone.utc) - timedelta(
-        hours=max(0.0, float(getattr(settings, "CALENDAR_RELEASE_GRACE_HOURS", 0)))
-    )
+    cutoff = datetime.now(timezone.utc)
     init_db()
     series = fetchone("SELECT id FROM series WHERE rel_path=?", (series_path,))
     if series is None:
-        return set()
+        return set(), set()
     rows = fetchall(
         "SELECT episode, release_at FROM calendar_episodes WHERE series_id=? AND season=?",
         (series["id"], season),
     )
-    blocked = {
-        int(row["episode"])
-        for row in rows
-        if row["release_at"] > cutoff.isoformat()
-    }
+    scheduled = {int(row['episode']) for row in rows}
+    blocked = set()
+    for row in rows:
+        try:
+            release = datetime.fromisoformat(row['release_at'].replace('Z', '+00:00'))
+            if release.tzinfo is None:
+                release = release.replace(tzinfo=timezone.utc)
+            if release <= cutoff:
+                continue
+        except (AttributeError, ValueError):
+            pass
+        blocked.add(int(row['episode']))
     if rows and episode_count is not None:
-        scheduled = {int(row["episode"]) for row in rows}
-        blocked.update(set(range(1, max(0, episode_count) + 1)) - scheduled)
-    return blocked
+        blocked.update(range(max(scheduled, default=0) + 1, max(0, episode_count) + 1))
+    return scheduled - blocked, blocked
 
 
 def setup_season_folder(
@@ -216,6 +223,8 @@ def setup_season_folder(
     bandwidth_limiter=None,
     quiet_output: bool = False,
     force_episode: int | None = None,
+    skip_reason_callback: Callable[[str], None] | None = None,
+    selected_addon: str | None = None,
 ) -> SeasonFolderTask | None:
     """Prepare a season folder for download — load config, scan, pre-flight.
 
@@ -227,20 +236,34 @@ def setup_season_folder(
 
     if not config.enabled:
         print(f"    skipped ({folder_path.parent.name} S{config.season or 1:02d} disabled)")
+        if skip_reason_callback:
+            skip_reason_callback("season disabled")
         return None
 
     _update_disabled_servers(state, config, config_path, folder_path)
 
     if not config.title:
+        if skip_reason_callback:
+            skip_reason_callback("season title is missing from its config")
         return None
     title = config.title
 
     season = config.season if config.season is not None else 1
-    upcoming_episodes = _upcoming_calendar_episodes(folder_path, season, config.episode_count)
+    released, upcoming_episodes = _calendar_episode_window(folder_path, season, config.episode_count)
+    if released and max(released) > (config.episode_count or 0):
+        previous_count = config.episode_count or 0
+        known = config.available_episodes if config.available_episodes is not None else range(1, previous_count + 1)
+        config.available_episodes = sorted(set(known) | {ep for ep in released if ep > previous_count})
+        config.episode_count = max(released)
     if force_episode is not None and force_episode in upcoming_episodes:
-        print(f"    skipped (S{season:02d}E{force_episode:02d} is not released yet)")
+        reason = f"S{season:02d}E{force_episode:02d} is outside the current release calendar"
+        print(f"    skipped ({reason})")
+        if skip_reason_callback:
+            skip_reason_callback(reason)
         return None
     if config.episode_count is None and force_episode is None:
+        if skip_reason_callback:
+            skip_reason_callback("season episode count is unknown")
         return None
     # ── Experimental addons ──────────────────────────────────────────
     experimental_addons: list[str] | None = None
@@ -255,7 +278,7 @@ def setup_season_folder(
 
     existing_episodes = _existing_episodes_for_folder(folder_path, config.episode_count)
     start_episode = max(1, config.current_episode_download or 1)
-    missing = _missing_episodes(folder_path, config, state, season, existing_episodes)
+    missing = _missing_episodes(folder_path, config, state, season, existing_episodes, upcoming_episodes)
     if force_episode is not None:
         missing = [force_episode]
 
@@ -338,9 +361,9 @@ def setup_season_folder(
         _set_current_episode(config, config_path, (config.episode_count or 1) + 1)
 
     # ── Pre-flight addon discovery ───────────────────────────────────
-    servers = unique_manifest_urls(config.servers)
+    servers = [selected_addon] if selected_addon else unique_manifest_urls(config.servers)
     disabled = set(unique_manifest_urls(config.disabled_servers))
-    if disabled:
+    if disabled and not selected_addon:
         filtered = [s for s in servers if s not in disabled]
         if len(filtered) < len(servers):
             servers = filtered
@@ -638,7 +661,7 @@ def _do_download_one_episode(
             if new_disabled != unique_manifest_urls(task.config.disabled_servers):
                 task.config.disabled_servers = new_disabled
                 save_config(task.config_path, task.config)
-    active_servers = [s for s in task.servers if s not in bad_servers]
+    active_servers = [s for s in task.servers if s == task.priority_addon or s not in bad_servers]
 
     # Preflight has searched the addon list for the first missing episode. If
     # preflight returned zero working addons, we must NOT skip the per-episode
@@ -700,7 +723,6 @@ def _do_download_one_episode(
             allow_lower=(
                 task.config.quality.allow_lower if task.config.quality else True
             ),
-            strict_addons=task.strict_addon,
         )
         # Post-download subtitle fallback. If the torrent did not embed
         # the language requested in download-config.json (e.g. a
@@ -1260,10 +1282,12 @@ def _priority_episodes_from_state(
     return priority
 
 
-def _missing_episodes(folder_path: Path, config, state, season: int, existing_episodes: set[int]) -> list[int]:
+def _missing_episodes(folder_path: Path, config, state, season: int, existing_episodes: set[int],
+                      upcoming_episodes: set[int] | None = None) -> list[int]:
     final_episode = config.episode_count or 20
     start_episode = max(1, config.current_episode_download or 1)
-    upcoming_episodes = _upcoming_calendar_episodes(folder_path, season, config.episode_count)
+    if upcoming_episodes is None:
+        _, upcoming_episodes = _calendar_episode_window(folder_path, season, config.episode_count)
     # When current_episode_download has been advanced past the season's
     # final episode, all episodes were already attempted.  Reset to 1 so
     # the scan can still detect files that were deleted from disk since
@@ -1376,32 +1400,36 @@ def _missing_episodes(folder_path: Path, config, state, season: int, existing_ep
 def _existing_episodes_for_folder(folder_path: Path, episode_count: int | None) -> set[int]:
     from py_stremio.storage.compat import use_sqlite
 
+    # The disk is authoritative: the catalog inventory can lag behind scans
+    # (a file added or renamed outside a sync must not be re-downloaded).
+    on_disk = detect_existing_season_episodes(folder_path, episode_count)
     if not use_sqlite():
-        return detect_existing_season_episodes(folder_path, episode_count)
+        return on_disk
 
     from py_stremio.storage.catalog import get_files, get_season_by_rel_path
 
     try:
         rel_path = str(folder_path.relative_to(settings.ROOT_FOLDER))
     except ValueError:
-        return detect_existing_season_episodes(folder_path, episode_count)
+        return on_disk
     season_row = get_season_by_rel_path(rel_path)
     if not season_row:
-        return detect_existing_season_episodes(folder_path, episode_count)
+        return on_disk
     files = [file for file in get_files("season", season_row["id"]) if not file["is_part"]]
     if not files:
-        return set()
+        return on_disk
     if not episode_count or episode_count <= 0:
-        return {file["episode"] for file in files if file["episode"] is not None}
+        return {file["episode"] for file in files if file["episode"] is not None} | on_disk
 
     parsed = sorted(file["episode"] for file in files if file["episode"] is not None)
     season_local = {episode for episode in parsed if 1 <= episode <= episode_count}
     if season_local:
-        return season_local
+        return season_local | on_disk
     if parsed:
         consecutive = parsed == list(range(parsed[0], parsed[0] + len(parsed)))
-        return set(range(1, min(len(parsed), episode_count) + 1)) if consecutive else set()
-    return set(range(1, min(len(files), episode_count) + 1))
+        catalog_episodes = set(range(1, min(len(parsed), episode_count) + 1)) if consecutive else set()
+        return catalog_episodes | on_disk
+    return set(range(1, min(len(files), episode_count) + 1)) | on_disk
 
 
 def _drop_existing_episodes_from_task(task: SeasonFolderTask) -> int:
@@ -1458,20 +1486,23 @@ def process_season_folder(
     shrink the pool on the fly.  When ``None``, the fixed
     ``max_workers`` argument is used (legacy / cron / test path).
     """
+    skip_reasons: list[str] = []
     task = setup_season_folder(
         folder_path=folder_path,
         bandwidth_limiter=bandwidth_limiter,
         quiet_output=quiet_output,
         force_episode=force_episode,
+        skip_reason_callback=skip_reasons.append,
+        selected_addon=selected_addon,
     )
     if task is None:
-        return {"skipped": True, "reason": "setup returned no task"}
+        return {"skipped": True, "reason": skip_reasons[0] if skip_reasons else "setup returned no task"}
 
     if selected_addon:
         task.servers = [selected_addon]
         task.no_working_addons = False
         task.preflight_indeterminate = False
-        task.strict_addon = True
+        task.priority_addon = selected_addon
 
     if live_configs is not None:
         live_configs.append(task.config)
@@ -2003,7 +2034,6 @@ def process_movie_folder(
             quality_fallbacks=config.quality.fallbacks if config.quality else None,
             allow_higher=config.quality.allow_higher if config.quality else False,
             allow_lower=config.quality.allow_lower if config.quality else True,
-            strict_addons=bool(selected_addon),
         )
     except BaseException as exc:
         error = exc

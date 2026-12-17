@@ -89,8 +89,8 @@ def test_source_search_emits_provider_results_and_completion(tmp_path, monkeypat
             callback(self.addons[1], [], 2, 2, "complete")
             return [], []
 
-    monkeypatch.setattr("py_stremio.storage.db.fetchone", lambda *_args: {
-        "title": "Example Show", "imdb_id": "tt1234567", "season": 2,
+    monkeypatch.setattr("py_stremio.storage.db.fetchone", lambda sql, *_args: None if 'calendar_episodes' in sql else {
+        "title": "Example Show", "imdb_id": "tt1234567", "season": 2, 'series_id': 1,
     })
     monkeypatch.setattr("py_stremio.components.addons.factory.create_addon_manager", Manager)
     monkeypatch.setattr("py_stremio.components.stremio.stremio_ids.build_stremio_id", lambda *_args: "tt1234567:2:5")
@@ -112,3 +112,50 @@ def test_source_search_emits_provider_results_and_completion(tmp_path, monkeypat
         assert events[2]["streams"] == []
     finally:
         close_connection()
+
+
+def test_configured_server_selection_is_private_and_respects_manifest_and_toggle(tmp_path, monkeypatch):
+    from py_stremio.api import main as api
+    from py_stremio.components.addons import factory, management
+    from py_stremio.components.addons.base import UrlAddon
+    from py_stremio.storage.catalog import get_or_create_movie, get_or_create_season, get_or_create_series
+
+    monkeypatch.setenv('PY_STREMIO_DB', str(tmp_path / 'source.sqlite'))
+    monkeypatch.setenv('PY_STREMIO_API_TOKEN', '')
+    monkeypatch.setattr(factory, '_register_builtin_addons', lambda manager: None)
+    monkeypatch.setattr(factory, 'load_addon_urls', lambda: [])
+    monkeypatch.setattr('py_stremio.components.addons.experimental.load_experimental_urls', lambda: [])
+    monkeypatch.setattr('py_stremio.components.addons.official_addons.list_official_addons', lambda: [])
+    monkeypatch.setattr(api, '_queue_library_download', lambda tasks, data: data)
+    manifest = {'id': 'test', 'name': 'Cinema', 'version': '1.0', 'types': ['movie', 'series'],
+                'resources': [{'name': 'stream', 'types': ['movie'], 'idPrefixes': ['tt']}],
+                'behaviorHints': {'configurable': True, 'configurationRequired': False}}
+    url = 'https://videos.example/nested/personal%2Fconfig/manifest.json?profile=private'
+    monkeypatch.setattr(management, 'preview_manifest', lambda raw: (url, manifest))
+    seen = []
+    monkeypatch.setattr(UrlAddon, 'fetch_streams', lambda self, query: seen.append(query) or [
+        {'name': 'HD', 'title': 'Sample', 'url': 'https://videos.example/sample.mp4'}])
+    close_connection()
+    with TestClient(app) as client:
+        preview = client.post('/api/addons/preview', json={'url': url}).json()
+        installed = client.post('/api/addons/install', json={'preview_id': preview['preview_id']}).json()
+        path = '/api/addons/installed/' + installed['instance_id']
+        movie = get_or_create_movie('Movie', 'movies/Movie', 'tt1234567')
+        series = get_or_create_series('Series', 'series/Series', 'tt1234567')
+        season = get_or_create_season(series, 1, 'series/Series/s01', {'episode_count': 1})
+        assert not client.get(f'/api/library/season/{season}/sources?episode=1').json()['sources']
+        endpoint = f'/api/library/movie/{movie}'
+        search = client.get(endpoint + '/sources/stream')
+        assert 'private' not in search.text and 'personal' not in search.text
+        assert seen == ['https://videos.example/nested/personal%2Fconfig/stream/movie/tt1234567.json?profile=private']
+        result = json.loads(search.text.splitlines()[2][6:])
+        assert result['name'] == 'Cinema' and result['streams']
+        ref = result['addon_url']
+        assert client.post(endpoint + '/download', json={'addon_url': ref}).json()['addon_url'] == ref
+        assert factory.create_addon_manager_from_urls([ref]).addons[0].query_stream_url('movie', 'tt1234567') == seen[0]
+        assert client.put(path, json={'enabled': False}).is_success
+        assert client.post(endpoint + '/download', json={'addon_url': ref}).status_code == 400
+        assert not factory.create_addon_manager_from_urls([ref]).addons
+        assert client.put(path, json={'enabled': True}).is_success
+        assert client.get(endpoint + '/sources').json()['sources'][0]['addon_url'] == ref
+    close_connection()
