@@ -1121,48 +1121,16 @@ def _content_type(headers: httpx.Headers) -> str:
     return (headers.get("content-type") or headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
 
 
-def _delete_invalid_download(file_path, partial_path) -> None:
-    """Remove the final file but preserve the ``.part`` file.
-
-    The ``.part`` file holds bytes that are still useful for the next
-    download attempt: a 1.5 GB partial of a 3 GB episode is not garbage
-    the moment a single stream fails — it is the work the user has
-    already paid bandwidth for.  Dropping the partial forces the next
-    run to restart from zero, which is what motivated the original
-    report: "i could see something downloading in a good progress and
-    after [failed] ... also lost the last file ... and now it is
-    starting from 0".  The same reservation already applies to movies
-    (``process_season_folder``'s movie branch and the
-    ``RangeNotSupportedError`` path for series); the only paths that
-    still called ``_delete_invalid_download`` on the partial were the
-    pre-write response check, the read-timeout handler, the
-    content-length mismatch check, and the post-rename size check.
-
-    Cases 3 (post-rename too small) and 6 (rename-validation
-    exception) have already consumed the ``.part`` via
-    ``partial_path.replace(file_path)`` by the time
-    ``_delete_invalid_download`` runs, so deleting the partial is a
-    no-op there — only the final file needs to come down.
-    """
-    file_path.unlink(missing_ok=True)
-    # The .part file is intentionally left on disk. Callers that have
-    # just produced it (download loop) or that want to start over from
-    # byte zero should unlink it explicitly; the default policy is
-    # "preserve whatever bytes the user has already paid for".
-
-
-def _validate_response_before_download(response, file_path, partial_path, total_size: int) -> None:
+def _validate_response_before_download(response, total_size: int) -> None:
     """Reject known non-video placeholder/error responses before writing bytes."""
     content_type = _content_type(response.headers)
     if content_type in _TEXT_ERROR_CONTENT_TYPES:
-        _delete_invalid_download(file_path, partial_path)
         raise InvalidVideoDownloadError(
             f"Resolved stream returned {content_type or 'non-video'} content, not a video"
         )
 
     min_bytes = _minimum_completed_video_bytes()
     if min_bytes > 0 and total_size and total_size < min_bytes:
-        _delete_invalid_download(file_path, partial_path)
         raise InvalidVideoDownloadError(
             f"Resolved stream is only {total_size} bytes "
             f"(min {min_bytes} bytes for a complete video)"
@@ -1330,22 +1298,56 @@ def audio_matches_preference(file_path, preferred_language: str) -> bool:
     return languages is not None and preferred in languages
 
 
-def _validate_completed_file(file_path, partial_path, check_structure=False) -> None:
-    actual_size = file_path.stat().st_size
+def _validate_completed_file(partial_path) -> None:
+    actual_size = partial_path.stat().st_size
     min_bytes = _minimum_completed_video_bytes()
     if min_bytes > 0 and actual_size < min_bytes:
-        _delete_invalid_download(file_path, partial_path)
+        partial_path.unlink(missing_ok=True)
         raise InvalidVideoDownloadError(
             f"Downloaded file is only {actual_size} bytes "
             f"(min {min_bytes} bytes for a complete video)"
         )
 
-    if check_structure and not _validate_video_structure(file_path):
-        _delete_invalid_download(file_path, partial_path)
+    if not _validate_video_structure(partial_path):
+        partial_path.unlink(missing_ok=True)
         raise InvalidVideoDownloadError(
             f"Downloaded file failed structural validation — "
             f"likely truncated or corrupted"
         )
+
+
+class _DifferentRelease(Exception):
+    pass
+
+
+def _verified_body(response, partial_path, existing_size, start, total):
+    chunks = response.iter_bytes(chunk_size=8192)
+    if response.status_code == 206:
+        value = response.headers.get('content-range') or response.headers.get('Content-Range') or ''
+        match = re.fullmatch(r'bytes (\d+)-(\d+)/(\d+)', value.strip(), re.I)
+        if not match or tuple(map(int, match.groups())) != (start, total - 1, total) or total <= start:
+            raise InvalidVideoDownloadError('Invalid or incomplete Content-Range for video download')
+        length = response.headers.get('content-length') or response.headers.get('Content-Length')
+        if length is not None and length != str(total - start):
+            raise InvalidVideoDownloadError('Content-Length does not match Content-Range')
+    if existing_size:
+        # A fallback provider may serve another encode under the same episode filename.
+        with partial_path.open('rb') as saved:
+            saved.seek(start)
+            remaining = existing_size - start
+            for chunk in chunks:
+                raise_if_shutdown_requested()
+                count = min(len(chunk), remaining)
+                if saved.read(count) != chunk[:count]:
+                    raise _DifferentRelease
+                remaining -= count
+                if not remaining:
+                    if count < len(chunk):
+                        yield chunk[count:]
+                    break
+            if remaining:
+                raise InvalidVideoDownloadError('Incomplete video resume overlap')
+    yield from chunks
 
 
 def download_stream_to_file(
@@ -1420,18 +1422,12 @@ def download_stream_to_file(
     file_path = Path(filename)
     partial_path = file_path.with_name(f"{file_path.name}.part")
     existing_size = partial_path.stat().st_size if partial_path.exists() else 0
-    headers = {"Range": f"bytes={existing_size}-"} if existing_size else {}
+    start = max(0, existing_size - 65536)
+    headers = {'Accept-Encoding': 'identity'}
+    if existing_size:
+        headers['Range'] = f'bytes={start}-'
     active_thread_id = thread_id if thread_id is not None else threading.get_ident()
     registered_here = False
-
-    # Track whether the HTTP response body completeness can be verified
-    # through protocol means (Content-Length/Range header or chunked
-    # encoding with the 0-length terminator). When neither is present,
-    # the response body is terminated by connection close, and we
-    # cannot tell if the server sent all the data or closed mid-stream.
-    # In that case structural validation via ffprobe is needed.
-    response_body_known_complete = False
-    transfer_encoding = ""
 
     if bandwidth_limiter and hasattr(bandwidth_limiter, "register_thread"):
         is_registered = False
@@ -1482,13 +1478,9 @@ def download_stream_to_file(
             downloaded = existing_size if resumed else 0
             total_size = _total_size_from_headers(response.headers, downloaded)
 
-            # Determine if the response body is reliably complete
-            transfer_encoding = response.headers.get("transfer-encoding", "").lower()
-            response_body_known_complete = (
-                total_size > 0 or "chunked" in transfer_encoding
-            )
-
-            _validate_response_before_download(response, file_path, partial_path, total_size)
+            _validate_response_before_download(response, total_size)
+            if response.headers.get('content-encoding', 'identity').lower() != 'identity':
+                raise InvalidVideoDownloadError('Cannot verify compressed video byte offsets')
 
             if progress_callback:
                 progress_callback(downloaded, total_size)
@@ -1500,7 +1492,7 @@ def download_stream_to_file(
                 # iteration) so a slow trickle of bytes still trips the
                 # in-loop stall check.
                 last_chunk_at = time.monotonic()
-                for chunk in response.iter_bytes(chunk_size=8192):
+                for chunk in _verified_body(response, partial_path, downloaded, start, total_size):
                     raise_if_shutdown_requested()
                     now = time.monotonic()
                     if (
@@ -1530,17 +1522,32 @@ def download_stream_to_file(
                     if bandwidth_limiter:
                         bandwidth_limiter.wait_for(len(chunk), thread_id=active_thread_id)
                     raise_if_shutdown_requested()
+                    if total_size and downloaded + len(chunk) > total_size:
+                        raise InvalidVideoDownloadError('Video response exceeds declared file size')
                     file.write(chunk)
                     downloaded += len(chunk)
                     last_chunk_at = time.monotonic()
                     if progress_callback:
                         progress_callback(downloaded, total_size)
+    except _DifferentRelease:
+        from tempfile import TemporaryDirectory
+
+        # Keep the original resumable until a complete replacement is ready.
+        with TemporaryDirectory(dir=file_path.parent, prefix='.replacement-') as staging:
+            replacement = Path(staging) / file_path.name
+            download_stream_to_file(download_url, str(replacement), progress_callback=progress_callback,
+                                    bandwidth_limiter=bandwidth_limiter, thread_id=active_thread_id,
+                                    stall_timeout=stall_timeout, stream=stream)
+            replacement.replace(file_path)
+            partial_path.unlink(missing_ok=True)
+        if complete_message:
+            print(complete_message, flush=True)
+        return
     except httpx.ReadTimeout as e:
         # The body stalled for longer than the read timeout.  Translate
         # to our domain-specific error so the caller can apply the
         # correct retry policy (fall through to the next stream
         # instead of retrying the same hung proxy).
-        _delete_invalid_download(file_path, partial_path)
         raise StreamStallError(
             f"No bytes received for {stall_timeout}s; aborting {file_path.name}"
         ) from e
@@ -1553,25 +1560,16 @@ def download_stream_to_file(
     # (premature close, truncated response, or spoofed headers).
     # Check BEFORE renaming so the .part file is still present for retry.
     if total_size > 0 and downloaded < total_size:
-        _delete_invalid_download(file_path, partial_path)
         raise InvalidVideoDownloadError(
             f"Server promised {total_size} bytes but sent only {downloaded} "
             f"for {file_path.name}"
         )
 
-    # Rename .part → final file inside a try block so that if validation
-    # raises (file too small), the incomplete file is deleted before
-    # propagating, preventing it from surviving a retry failure.
-    try:
-        partial_path.replace(file_path)
-        _validate_completed_file(
-            file_path,
-            partial_path,
-            check_structure=not response_body_known_complete,
-        )
-    except InvalidVideoDownloadError:
-        _delete_invalid_download(file_path, partial_path)
-        raise
+    if partial_path.stat().st_size != downloaded or not downloaded:
+        raise InvalidVideoDownloadError('Video size on disk differs from the transfer')
+    _validate_completed_file(partial_path)
+    raise_if_shutdown_requested()
+    partial_path.replace(file_path)
 
     if complete_message:
         print(complete_message, flush=True)

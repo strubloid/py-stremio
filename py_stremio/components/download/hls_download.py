@@ -425,6 +425,9 @@ class HlsDownloader:
                     chunks.append(chunk)
                     downloaded += len(chunk)
                     last_chunk_at = time.monotonic()
+                length = response.headers.get('content-length')
+                if not downloaded or (length and not response.headers.get('content-encoding') and int(length) != downloaded):
+                    raise HlsPlaylistError('Empty or incomplete HLS segment')
                 return b"".join(chunks)
         except httpx.ReadTimeout as exc:
             raise HlsStallError(

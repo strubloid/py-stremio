@@ -97,10 +97,14 @@ export function DownloadPage({ entries, events, jobOutput, running, busy, downlo
         : 'No sources found from this provider.'
   const selectedEvents = selected ? events.filter((event) => event.title === selected.title
     && (selected.kind === 'movie' ? event.season == null : event.season === selected.season)) : []
-  const selectedLatest = selectedEvents.at(-1)
-  const selectedProgress = selectedLatest?.bytes_total && selectedLatest.bytes_total > 0
-    ? Math.min(100, Math.round((selectedLatest.downloaded ?? 0) / selectedLatest.bytes_total * 100))
-    : selectedLatest?.type === 'episode_done' && selectedLatest.success ? 100 : 0
+  const latestTransfer = (matches: DownloadEvent[]) => matches.findLast(event => event.type !== 'episode_done') ?? matches.at(-1)
+  const transferProgress = (event?: DownloadEvent) => {
+    if (event?.type === 'episode_done') return event.success ? 100 : 0
+    return event?.bytes_total && event.bytes_total > 0
+      ? Math.min(99, Math.floor((event.downloaded ?? 0) / event.bytes_total * 100)) : 0
+  }
+  const selectedLatest = latestTransfer(selectedEvents)
+  const selectedProgress = transferProgress(selectedLatest)
   const current = events.filter((event) => event.type !== 'episode_done')
     .toSorted((left, right) => (right.updated_at ?? '').localeCompare(left.updated_at ?? ''))[0] ?? events.at(-1)
   const activeTransfers = events.filter((event) => event.type !== 'episode_done')
@@ -125,7 +129,7 @@ export function DownloadPage({ entries, events, jobOutput, running, busy, downlo
   const transferStatus = (event: DownloadEvent) => {
     if (event.outcome === 'cancelled') return 'Cancelled'
     if (event.type === 'episode_done') return event.success ? 'Complete' : 'Failed'
-    if (event.type === 'bytes') return 'Downloading'
+    if (event.type === 'bytes') return event.bytes_total && (event.downloaded ?? 0) >= event.bytes_total ? 'Verifying' : 'Downloading'
     if (event.server_total && event.server_current !== undefined && event.server_current < event.server_total) {
       return `Searching addons · ${event.server_current}/${event.server_total}`
     }
@@ -139,14 +143,18 @@ export function DownloadPage({ entries, events, jobOutput, running, busy, downlo
   }
   const targetEpisode = (item: LibraryEntry, latest?: DownloadEvent) => {
     if (item.kind !== 'season') return null
-    const latestEvent = latest ?? events.filter((event) => event.title === item.title && event.season === item.season).at(-1)
+    const matches = events.filter(event => event.title === item.title && event.season === item.season)
+    const latestEvent = latest ?? latestTransfer(matches)
+    if (latest?.episode != null) return latest.episode
     if (latestEvent?.episode != null
       && (latestEvent.type !== 'episode_done' || latestEvent.success === false)
       && !item.upcoming_episodes?.includes(latestEvent.episode)) {
       return latestEvent.episode
     }
-    return item.missing_episodes?.find((episode) => !item.upcoming_episodes?.includes(episode))
-      ?? item.episode_numbers?.find((episode) => !item.downloaded_episodes?.includes(episode) && !item.upcoming_episodes?.includes(episode))
+    const pending = (episode: number) => !item.upcoming_episodes?.includes(episode) && !item.downloaded_episodes?.includes(episode)
+      && !matches.some(event => event.episode === episode && event.type === 'episode_done' && event.success)
+    return item.missing_episodes?.find(pending)
+      ?? item.episode_numbers?.find(pending)
       ?? null
   }
 
@@ -296,15 +304,13 @@ export function DownloadPage({ entries, events, jobOutput, running, busy, downlo
           </div> : displayedEntries.length > 0 ? <div className="download-items-list">{displayedEntries.map((item) => {
             const itemEvents = events.filter((event) => event.title === item.title
               && (item.kind === 'movie' ? event.season == null : event.season === item.season))
-            const latest = itemEvents.at(-1)
-            const itemProgress = latest?.bytes_total && latest.bytes_total > 0
-              ? Math.min(100, Math.round((latest.downloaded ?? 0) / latest.bytes_total * 100))
-              : latest?.type === 'episode_done' && latest.success ? 100 : 0
+            const latest = latestTransfer(itemEvents)
+            const itemProgress = transferProgress(latest)
             const episode = latest?.season != null && latest.episode != null
               ? `S${String(latest.season).padStart(2, '0')}E${String(latest.episode).padStart(2, '0')}`
               : item.kind === 'movie' ? 'Movie' : `${item.missing} episodes remaining`
             const target = targetEpisode(item, latest)
-            const itemStatus = latest && (latest.type !== 'episode_done' || latest.success === false) ? ` · ${transferStatus(latest)}` : ''
+            const itemStatus = latest ? ` · ${transferStatus(latest)}` : ''
             return <article className="download-item-card" key={`${item.kind}-${item.id}`}>
               <div className="download-item-copy"><span className={`download-queue-status ${latest && latest.type !== 'episode_done' ? 'is-active' : ''}`}>{latest && latest.type !== 'episode_done' ? <ArrowDownToLine size={14} /> : activeTab === 'completed' ? <Check size={14} /> : <Circle size={9} />}</span><div><span className="download-item-title"><strong>{item.title}</strong>{target != null && <Badge variant="outline">S{String(item.season ?? 1).padStart(2, '0')}E{String(target).padStart(2, '0')}</Badge>}</span><small>{episode}{itemStatus}</small></div></div>
               <div className="download-item-progress"><Progress value={itemProgress} aria-label={`${item.title} progress`} /><span>{latest ? `${itemProgress}%` : activeTab === 'completed' ? 'Complete' : `${item.downloaded}/${item.total}`}</span></div>

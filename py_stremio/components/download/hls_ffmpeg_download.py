@@ -167,6 +167,7 @@ class HlsFfmpegDownloader:
             "-nostdin",          # never block waiting on stdin (cron / piped)
             "-hide_banner",      # drop the version banner from stderr
             "-loglevel", "error",
+            "-xerror",
         ]
         if maxrate_bps > 0:
             # ``-bufsize`` at 2× ``-maxrate`` is the convention ffmpeg
@@ -277,7 +278,7 @@ class HlsFfmpegDownloader:
                 pass
             raise
 
-        if returncode != 0:
+        if returncode != 0 or stderr_text.strip():
             partial.unlink(missing_ok=True)
             stderr_msg = (stderr_text or "").strip()
             raise HlsFfmpegError(

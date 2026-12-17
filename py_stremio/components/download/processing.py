@@ -110,6 +110,9 @@ class SeasonFolderTask:
     # first, but a failure must not end the attempt: the remaining addons
     # are still searched so an offline favourite cannot block a download.
     priority_addon: str | None = None
+    # Release the user picked in the source list. It is tried first; every
+    # other stream stays available as a fallback.
+    preferred_stream_title: str | None = None
     # Episodes whose .part file is on disk when the run starts. They
     # are already at the head of ``missing_episodes`` thanks to the
     # resume-first ordering in ``setup_season_folder``, but tracking
@@ -723,6 +726,7 @@ def _do_download_one_episode(
             allow_lower=(
                 task.config.quality.allow_lower if task.config.quality else True
             ),
+            preferred_stream_title=task.preferred_stream_title,
         )
         # Post-download subtitle fallback. If the torrent did not embed
         # the language requested in download-config.json (e.g. a
@@ -1470,6 +1474,7 @@ def process_season_folder(
     workers_ref: list[int] | None = None,
     force_episode: int | None = None,
     selected_addon: str | None = None,
+    selected_stream: str | None = None,
 ) -> dict:
     """Process a season folder — backward-compatible wrapper around the task system.
 
@@ -1503,6 +1508,8 @@ def process_season_folder(
         task.no_working_addons = False
         task.preflight_indeterminate = False
         task.priority_addon = selected_addon
+    if selected_stream:
+        task.preferred_stream_title = selected_stream
 
     if live_configs is not None:
         live_configs.append(task.config)
@@ -1799,6 +1806,7 @@ def process_movie_folder(
     live_configs: list | None = None,
     force_redownload: bool = False,
     selected_addon: str | None = None,
+    selected_stream: str | None = None,
 ) -> dict:
     """Process a movie folder and download missing content from Stremio.
 
@@ -2034,6 +2042,7 @@ def process_movie_folder(
             quality_fallbacks=config.quality.fallbacks if config.quality else None,
             allow_higher=config.quality.allow_higher if config.quality else False,
             allow_lower=config.quality.allow_lower if config.quality else True,
+            preferred_stream_title=selected_stream,
         )
     except BaseException as exc:
         error = exc

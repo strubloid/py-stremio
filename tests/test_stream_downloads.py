@@ -20,7 +20,7 @@ from py_stremio.components.download import stream_download
 
 class FakeResponse:
     status_code = 206
-    headers = {"content-length": "6", "content-range": "bytes 4-9/10"}
+    headers = {"content-length": "10", "content-range": "bytes 0-9/10"}
 
     def __enter__(self):
         return self
@@ -32,7 +32,8 @@ class FakeResponse:
         pass
 
     def iter_bytes(self, chunk_size=8192):
-        yield b"ef"
+        yield b"ab"
+        yield b"cdef"
         yield b"ghij"
 
 
@@ -112,7 +113,40 @@ def test_meteor_info_hash_prefers_real_debrid_before_local_torrent_proxy(monkeyp
     assert stream_download.resolve_stream_download_url(stream) == "https://real-debrid.test/video.mkv"
 
 
+def test_fallback_never_splices_different_releases(tmp_path, monkeypatch):
+    monkeypatch.setattr(stream_download.settings, 'MIN_COMPLETED_VIDEO_SIZE_MB', 0)
+    monkeypatch.setattr(stream_download.settings, 'VALIDATE_DOWNLOAD_STRUCTURE', False)
+    target = tmp_path / 'episode.mkv'
+    partial = tmp_path / 'episode.mkv.part'
+    partial.write_bytes(b'A' * 80000)
+    release = b'B' * 120000
+
+    def serve(method, url, headers, **kwargs):
+        if 'Range' not in headers:
+            return FakeDownloadResponse(release)
+        start = int(headers['Range'][6:-1])
+        return FakeDownloadResponse(release[start:], {'content-range': f'bytes {start}-119999/120000'}, 206)
+
+    monkeypatch.setattr(httpx, 'stream', serve)
+    stream_download.download_stream_to_file('https://example.test/new', str(target))
+    assert target.read_bytes() == release
+    assert not partial.exists()
+
+
+@pytest.mark.parametrize('range_header', ['', 'bytes 1-9/10', 'bytes 0-9/*', 'bytes 0-10/10'])
+def test_bad_range_never_changes_partial(tmp_path, monkeypatch, range_header):
+    monkeypatch.setattr(stream_download.settings, 'MIN_COMPLETED_VIDEO_SIZE_MB', 0)
+    partial = tmp_path / 'episode.mkv.part'
+    partial.write_bytes(b'abcd')
+    response = FakeDownloadResponse(b'efghij', {'content-range': range_header, 'content-length': '6'}, 206)
+    monkeypatch.setattr(httpx, 'stream', lambda *a, **kw: response)
+    with pytest.raises(stream_download.InvalidVideoDownloadError):
+        stream_download.download_stream_to_file('https://example.test/video', str(tmp_path / 'episode.mkv'))
+    assert partial.read_bytes() == b'abcd'
+
+
 def test_download_stream_to_file_resumes_existing_partial_part_file(tmp_path, monkeypatch):
+    monkeypatch.setattr(stream_download.settings, 'VALIDATE_DOWNLOAD_STRUCTURE', False)
     # Disable the minimum file size check for this test (uses small test data)
     monkeypatch.setattr(stream_download.settings, "MIN_COMPLETED_VIDEO_SIZE_MB", 0)
     target = tmp_path / "episode.mkv"
@@ -136,7 +170,7 @@ def test_download_stream_to_file_resumes_existing_partial_part_file(tmp_path, mo
         progress_callback=lambda downloaded, total: progress_events.append((downloaded, total)),
     )
 
-    assert captured["headers"]["Range"] == "bytes=4-"
+    assert captured["headers"]["Range"] == "bytes=0-"
     assert captured["follow_redirects"] is True
     assert target.read_bytes() == b"abcdefghij"
     assert not partial.exists()
@@ -163,7 +197,7 @@ def test_download_stream_to_file_keeps_existing_partial_when_source_ignores_rang
             preserve_partial_on_unsupported_range=True,
         )
 
-    assert captured["headers"]["Range"] == "bytes=18-"
+    assert captured["headers"]["Range"] == "bytes=0-"
     assert partial.read_bytes() == b"already-downloaded"
     assert not target.exists()
 
@@ -201,7 +235,7 @@ def test_download_stream_to_file_preserves_series_partial_when_source_ignores_ra
             str(target),
         )
 
-    assert captured["headers"]["Range"] == f"bytes={partial_size}-"
+    assert captured["headers"]["Range"] == "bytes=0-"
     assert partial.read_bytes() == b"partial-from-previous-run", (
         "series partial file must be preserved when the source ignores Range"
     )
@@ -290,6 +324,7 @@ def test_download_stream_to_file_legacy_opt_out_still_truncates_partial(
     discouraged.
     """
     monkeypatch.setattr(stream_download.settings, "MIN_COMPLETED_VIDEO_SIZE_MB", 0)
+    monkeypatch.setattr(stream_download.settings, 'VALIDATE_DOWNLOAD_STRUCTURE', False)
     target = tmp_path / "Legacy.mkv"
     partial = tmp_path / "Legacy.mkv.part"
     partial.write_bytes(b"old-partial")
@@ -500,7 +535,7 @@ def test_download_stream_to_file_preserves_existing_partial_on_content_length_mi
 
     class _TruncatedResponse:
         status_code = 206
-        headers = {"content-length": "10000", "content-type": "video/mp4"}
+        headers = {"content-length": "10000", "content-type": "video/mp4", "content-range": "bytes 0-9999/10000"}
 
         def __enter__(self):
             return self
@@ -512,7 +547,7 @@ def test_download_stream_to_file_preserves_existing_partial_on_content_length_mi
             return None
 
         def iter_bytes(self, chunk_size=8192):
-            # Server sends 2 KB then closes, well short of the 10 KB it promised.
+            yield b'a' * 1024
             yield b"b" * 2048
 
     monkeypatch.setattr(sd.httpx, "stream", lambda *a, **kw: _TruncatedResponse())

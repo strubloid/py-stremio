@@ -97,6 +97,7 @@ class DownloadService:
         catalog_progress_callback=None,
         selected_addon: str | None = None,
         selected_episode: int | None = None,
+        selected_stream: str | None = None,
     ) -> ReportData:
         """Download missing items for folders and return a report."""
         if clear_shutdown_flag:
@@ -254,6 +255,7 @@ class DownloadService:
                 workers_ref=workers_ref,
                 selected_addon=selected_addon,
                 selected_episode=selected_episode,
+                selected_stream=selected_stream,
             )
 
         def record_result(folder: ScannedFolder, result: dict[str, Any]) -> None:
@@ -278,6 +280,8 @@ class DownloadService:
             failed_count = _result_count(result.get("failed", 0))
             total_downloaded += downloaded_count
             total_failed += failed_count
+            if downloaded_count:
+                sync_catalog_inventory([folder])
 
             if downloaded_count or failed_count or folder.folder_type != FolderType.SERIES:
                 status = _c(f"✓ {downloaded_count} downloaded", GREEN) if failed_count == 0 else _c(f"! {failed_count} failed", RED)
@@ -327,16 +331,6 @@ class DownloadService:
                         break
                     folder, result = process_folder(folder)
                     record_result(folder, result)
-
-            if not shutdown_requested():
-                downloaded_paths = {
-                    Path(item["path"]).resolve()
-                    for item in report_folders
-                    if item.get("downloaded_count", 0) > 0
-                }
-                downloaded_folders = [folder for folder in folders if folder.path.resolve() in downloaded_paths]
-                if downloaded_folders:
-                    sync_catalog_inventory(downloaded_folders)
 
             report = ReportData(
                 timestamp=datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
@@ -427,6 +421,7 @@ class DownloadService:
         workers_ref: list[int] | None = None,
         selected_addon: str | None = None,
         selected_episode: int | None = None,
+        selected_stream: str | None = None,
     ) -> dict[str, Any]:
         processor = process_series if folder.folder_type == FolderType.SERIES else process_movies
         signature = inspect.signature(processor).parameters
@@ -449,6 +444,8 @@ class DownloadService:
             kwargs["selected_addon"] = selected_addon
         if selected_episode and "force_episode" in signature:
             kwargs["force_episode"] = selected_episode
+        if selected_stream and "selected_stream" in signature:
+            kwargs["selected_stream"] = selected_stream
         if quiet:
             with suppress_current_thread_output():
                 return processor(folder.path, **kwargs)

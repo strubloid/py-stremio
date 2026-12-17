@@ -97,11 +97,13 @@ class RedownloadRequest(BaseModel):
     kind: Literal["season", "movie"]
     episode: int | None = Field(default=None, ge=1)
     addon_url: str | None = Field(default=None, max_length=2048)
+    stream_title: str | None = Field(default=None, max_length=500)
 
 
 class LibraryDownloadRequest(BaseModel):
     addon_url: str | None = Field(default=None, max_length=2048)
     episode: int | None = Field(default=None, ge=1)
+    stream_title: str | None = Field(default=None, max_length=500)
 
 
 class SeriesLanguagePreferences(BaseModel):
@@ -470,6 +472,18 @@ def delete_episode_file(owner_id: int, request: DeleteEpisodeFileRequest, author
     if not folder.is_dir() or not folder.is_relative_to(root):
         raise HTTPException(status_code=404, detail="Season folder not found under the configured media root")
 
+    with _job_lock:
+        redownload_running = any(
+            job.get("job") == "redownload" and job.get("owner_id") == owner_id and job.get("episode") == request.episode
+            for job in _active_jobs.values()
+        )
+        download_running = any(name in _active_jobs for name in ("download", "download-quick"))
+    if redownload_running or download_running:
+        raise HTTPException(
+            status_code=409,
+            detail="A download is in progress for this episode. Wait for it to finish or stop downloads, then delete the file.",
+        )
+
     inventory = fetchall(
         "SELECT rel_path FROM files WHERE owner_kind='season' AND owner_id=? AND (episode=? OR episode IS NULL) AND is_part=0",
         (owner_id, request.episode),
@@ -481,22 +495,33 @@ def delete_episode_file(owner_id: int, request: DeleteEpisodeFileRequest, author
             candidates[target.name] = target
     # The disk is authoritative: catalog inventory can lag behind scans or
     # contain an old filename, so also match the episode token in the files.
+    video_suffixes = {".mkv", ".mp4", ".avi", ".mov", ".wmv", ".m4v"}
     for target in folder.iterdir():
-        if target.is_file() and target.suffix.lower() in {".mkv", ".mp4", ".avi", ".mov", ".wmv", ".m4v"}:
-            if parse_episode_number(target.name) == request.episode:
-                candidates[target.name] = target
-    if not candidates:
-        raise HTTPException(status_code=404, detail=f"Episode {request.episode} video was not found in {folder.name}")
+        if not target.is_file():
+            continue
+        name = target.name
+        if target.suffix.lower() in video_suffixes and parse_episode_number(name) == request.episode:
+            candidates[name] = target
+        elif name.endswith(".part") and parse_episode_number(name[: -len(".part")]) == request.episode:
+            candidates[name] = target
+        elif name.endswith(".backup") and ".py-stremio-redownload-" in name:
+            # An interrupted re-download parks the original file under
+            # "<name>.py-stremio-redownload-<id>.backup"; it is still this
+            # episode's file as far as the user is concerned.
+            original_name = name.split(".py-stremio-redownload-", 1)[0]
+            if parse_episode_number(original_name) == request.episode:
+                candidates[name] = target
 
     removed = []
     for target in candidates.values():
         target.unlink()
         removed.append(target.name)
-        for sidecar in folder.glob(f"{target.stem}.*.srt"):
-            sidecar.unlink(missing_ok=True)
-        (folder / f"{target.stem}.srt").unlink(missing_ok=True)
+        if target.suffix.lower() in video_suffixes:
+            for sidecar in folder.glob(f"{target.stem}.*.srt"):
+                sidecar.unlink(missing_ok=True)
+            (folder / f"{target.stem}.srt").unlink(missing_ok=True)
     with transaction() as conn:
-        conn.execute("DELETE FROM files WHERE owner_kind='season' AND owner_id=? AND episode=? AND is_part=0", (owner_id, request.episode))
+        conn.execute("DELETE FROM files WHERE owner_kind='season' AND owner_id=? AND episode=?", (owner_id, request.episode))
         for filename in removed:
             conn.execute("DELETE FROM files WHERE owner_kind='season' AND owner_id=? AND rel_path=?", (owner_id, filename))
         conn.execute("DELETE FROM attempts WHERE owner_kind='season' AND owner_id=? AND episode=?", (owner_id, request.episode))
@@ -504,14 +529,15 @@ def delete_episode_file(owner_id: int, request: DeleteEpisodeFileRequest, author
     from py_stremio.components.state.app_state import load_state, save_state
 
     state = load_state(folder)
-    for name in removed:
-        state.items.pop(name, None)
+    for name in list(state.items):
+        if name in removed or parse_episode_number(name) == request.episode:
+            state.items.pop(name, None)
     for mapping in (state.failed_items, state.in_progress, state.started, state.preflight_indeterminate):
         for key in list(mapping):
             if key == f"episode_{request.episode}" or key.startswith(f"episode_{request.episode}."):
                 mapping.pop(key, None)
     save_state(folder, state)
-    return {"removed": removed, "episode": request.episode}
+    return {"removed": removed, "episode": request.episode, "already_missing": not removed}
 
 
 @app.get("/api/news")
@@ -954,7 +980,30 @@ def set_watched(
     return {"owner_id": owner_id, "kind": request.kind, "episodes": request.episodes, "watched": request.watched}
 
 
-def _run_redownload(owner_id: int, kind: str, episode: int | None, job_key: str, addon_url: str | None = None) -> None:
+def _restore_orphaned_redownload_backups(folder: Path) -> None:
+    """Put back files an interrupted re-download left parked as a backup.
+
+    Backups are named ``<original name>.py-stremio-redownload-<id>.backup`` so
+    the original filename can be recovered. Older backups without that prefix
+    cannot be attributed to a file and are left untouched.
+    """
+    for backup in folder.glob("*.py-stremio-redownload-*.backup"):
+        original_name = backup.name.split(".py-stremio-redownload-", 1)[0]
+        if not original_name or original_name.startswith("."):
+            continue
+        original = folder / original_name
+        if not original.exists():
+            shutil.move(backup, original)
+
+
+def _run_redownload(
+    owner_id: int,
+    kind: str,
+    episode: int | None,
+    job_key: str,
+    addon_url: str | None = None,
+    stream_title: str | None = None,
+) -> None:
     from py_stremio.storage.catalog import record_job_run
     from py_stremio.storage.db import fetchall, fetchone
 
@@ -989,22 +1038,35 @@ def _run_redownload(owner_id: int, kind: str, episode: int | None, job_key: str,
             )
         if not folder.is_relative_to(root):
             raise ValueError("Media path is outside the configured root")
+        _restore_orphaned_redownload_backups(folder)
         for target in targets:
             original = (folder / target["rel_path"]).resolve()
             if original.parent != folder or not original.is_file():
                 continue
-            backup = folder / f".py-stremio-redownload-{uuid4().hex}.backup"
+            backup = folder / f"{original.name}.py-stremio-redownload-{uuid4().hex}.backup"
             shutil.move(original, backup)
             backups.append((original, backup))
 
         if kind == "season":
             from py_stremio.components.download.processing import process_season_folder
 
-            result = process_season_folder(folder, max_workers=1, quiet_output=True, force_episode=episode, selected_addon=addon_url)
+            result = process_season_folder(
+                folder,
+                max_workers=1,
+                quiet_output=True,
+                force_episode=episode,
+                selected_addon=addon_url,
+                selected_stream=stream_title,
+            )
         else:
             from py_stremio.components.download.processing import process_movie_folder
 
-            result = process_movie_folder(folder, force_redownload=True, selected_addon=addon_url)
+            result = process_movie_folder(
+                folder,
+                force_redownload=True,
+                selected_addon=addon_url,
+                selected_stream=stream_title,
+            )
         if result.get("downloaded", 0):
             status = "ok"
             for _original, backup in backups:
@@ -1068,7 +1130,7 @@ def redownload_episode(
         if job_key in _active_jobs:
             raise HTTPException(status_code=409, detail="This item is already being re-downloaded")
         _active_jobs[job_key] = {"job": "redownload", "status": "queued", "started_at": datetime.now(timezone.utc).isoformat()}
-    background_tasks.add_task(_run_redownload, owner_id, request.kind, request.episode, job_key, request.addon_url)
+    background_tasks.add_task(_run_redownload, owner_id, request.kind, request.episode, job_key, request.addon_url, request.stream_title)
     return {"job": "redownload", "status": "queued", "owner_id": owner_id, "episode": request.episode}
 
 
@@ -1741,6 +1803,7 @@ def _run_job(name: str, library_item: dict | None = None) -> None:
                     catalog_progress_callback=lambda message: _publish_job_output(name, message),
                     selected_addon=(library_item or {}).get("addon_url"),
                     selected_episode=(library_item or {}).get("episode"),
+                    selected_stream=(library_item or {}).get("stream_title"),
                 )
             _publish_download_report(name, report)
         elif name == "validate-addons":
@@ -1900,7 +1963,13 @@ def start_library_item_download(
         raise HTTPException(status_code=400, detail="Episode selection only applies to seasons")
     if request and request.episode is not None:
         _reject_upcoming_episode(row["series_id"], row["season"], request.episode)
-    return _queue_library_download(background_tasks, {"kind": kind, "id": item_id, "addon_url": addon_url, "episode": request.episode if request else None})
+    return _queue_library_download(background_tasks, {
+        "kind": kind,
+        "id": item_id,
+        "addon_url": addon_url,
+        "episode": request.episode if request else None,
+        "stream_title": request.stream_title if request else None,
+    })
 
 
 @app.get("/api/library/{kind}/{item_id}/sources/stream")

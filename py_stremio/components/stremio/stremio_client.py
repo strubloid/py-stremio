@@ -117,6 +117,7 @@ def search_and_download(
     allow_higher: bool = False,
     allow_lower: bool = True,
     strict_addons: bool = False,
+    preferred_stream_title: str | None = None,
 ) -> dict:
     """Search addons for a given movie/episode, try to download it.
 
@@ -190,6 +191,7 @@ def search_and_download(
             allow_higher=allow_higher,
             allow_lower=allow_lower,
             strict_addons=strict_addons,
+            preferred_stream_title=preferred_stream_title,
         )
         last_result = result
         if result.get("success"):
@@ -247,6 +249,7 @@ def _search_single_id(
     allow_higher: bool = False,
     allow_lower: bool = True,
     strict_addons: bool = False,
+    preferred_stream_title: str | None = None,
 ) -> dict:
     """Search addons for a single identifier and try to download."""
 
@@ -286,6 +289,7 @@ def _search_single_id(
             quality_fallbacks=quality_fallbacks,
             allow_higher=allow_higher,
             allow_lower=allow_lower,
+            preferred_stream_title=preferred_stream_title,
         )
         if cached_result.get("success"):
             return cached_result
@@ -330,6 +334,7 @@ def _search_single_id(
             quality_fallbacks=quality_fallbacks,
             allow_higher=allow_higher,
             allow_lower=allow_lower,
+            preferred_stream_title=preferred_stream_title,
         )
         if remaining_result.get("success"):
             return remaining_result
@@ -395,10 +400,21 @@ def _search_single_id(
         quality_fallbacks=quality_fallbacks,
         allow_higher=allow_higher,
         allow_lower=allow_lower,
+        preferred_stream_title=preferred_stream_title,
     )
     if not streams:
         result["permanent_failure"] = True
     return result
+
+
+def _stream_matches_preference(stream: StreamInfo, wanted: str) -> bool:
+    wanted = wanted.strip().casefold()
+    if not wanted:
+        return False
+    for value in (stream.title, stream.filename, stream.name):
+        if value and wanted in value.strip().casefold():
+            return True
+    return False
 
 
 def _try_download_streams(
@@ -418,6 +434,7 @@ def _try_download_streams(
     quality_fallbacks: list[str] | None = None,
     allow_higher: bool = False,
     allow_lower: bool = True,
+    preferred_stream_title: str | None = None,
 ) -> dict:
     if not streams:
         return {"success": False, "error": "No streams found", "working_urls": working_urls}
@@ -447,6 +464,13 @@ def _try_download_streams(
         allow_higher=allow_higher,
         allow_lower=allow_lower,
     )
+    if preferred_stream_title:
+        # The user picked one stream in the source list: try it first and keep
+        # every other stream as a fallback so a dead pick cannot block the item.
+        streams_to_try = sorted(
+            streams_to_try,
+            key=lambda stream: 0 if _stream_matches_preference(stream, preferred_stream_title) else 1,
+        )
     if not streams_to_try:
         return {
             "success": False,

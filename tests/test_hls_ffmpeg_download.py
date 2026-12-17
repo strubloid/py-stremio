@@ -752,6 +752,7 @@ def test_download_stream_to_file_does_not_route_non_hls_urls(monkeypatch, tmp_pa
     monkeypatch.setattr(hls_download, "HlsDownloader", _StubSegment)
 
     # Mock httpx to short-circuit a fake mp4 response.
+    monkeypatch.setattr('py_stremio.components.download.stream_download.settings.VALIDATE_DOWNLOAD_STRUCTURE', False)
     class _FakeResponse:
         status_code = 200
         headers = {"content-length": "1024", "content-type": "video/mp4"}

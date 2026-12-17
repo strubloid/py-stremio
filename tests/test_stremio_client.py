@@ -396,6 +396,108 @@ def test_search_and_download_falls_back_to_remaining_addons_when_cached_server_f
     assert download_calls == ["https://cached.test/error.mp4", "https://fallback.test/episode.mp4"]
 
 
+def test_preferred_stream_is_downloaded_before_the_other_streams(monkeypatch, tmp_path):
+    streams = [
+        StreamInfo(
+            name="Torrentio 1080p",
+            url="https://dl.test/1080.mkv",
+            title="The Circle US S08E13 1080p HEVC x265-MeGusta",
+            addon_url="https://addon",
+        ),
+        StreamInfo(
+            name="Torrentio 720p",
+            url="https://dl.test/720.mkv",
+            title="The Circle US S08E13 720p HEVC x265-MeGusta",
+            addon_url="https://addon",
+        ),
+    ]
+    download_calls = []
+
+    monkeypatch.setattr(stremio_client, "_resolve_imdb_id", lambda title, imdb_id, season: "tt9581768")
+    monkeypatch.setattr(
+        stremio_client,
+        "search_working_addons_for_streams",
+        lambda id_type, stremio_id, working_addons, **kwargs: (streams, ["https://addon"]),
+    )
+    monkeypatch.setattr(
+        stremio_client,
+        "search_remaining_addons_for_streams",
+        lambda id_type, stremio_id, excluded_addons, **kwargs: ([], []),
+    )
+    monkeypatch.setattr(stremio_client.settings, "DRY_RUN", False)
+    monkeypatch.setattr(
+        stremio_client,
+        "download_stream_to_file",
+        lambda download_url, filename, **kwargs: download_calls.append(download_url),
+    )
+
+    result = stremio_client.search_and_download(
+        "The Circle",
+        imdb_id="tt9581768",
+        season=8,
+        episode=13,
+        folder_path=str(tmp_path),
+        working_addons=["https://addon"],
+        preferred_quality="1080p",
+        preferred_stream_title="The Circle US S08E13 720p HEVC x265-MeGusta",
+    )
+
+    assert result["success"] is True
+    assert download_calls == ["https://dl.test/720.mkv"]
+
+
+def test_other_streams_are_tried_when_the_preferred_stream_fails(monkeypatch, tmp_path):
+    streams = [
+        StreamInfo(
+            name="Torrentio 720p",
+            url="https://dl.test/720.mkv",
+            title="The Circle US S08E13 720p HEVC x265-MeGusta",
+            addon_url="https://addon",
+        ),
+        StreamInfo(
+            name="Torrentio 1080p",
+            url="https://dl.test/1080.mkv",
+            title="The Circle US S08E13 1080p HEVC x265-MeGusta",
+            addon_url="https://addon",
+        ),
+    ]
+    download_calls = []
+
+    monkeypatch.setattr(stremio_client, "_resolve_imdb_id", lambda title, imdb_id, season: "tt9581768")
+    monkeypatch.setattr(
+        stremio_client,
+        "search_working_addons_for_streams",
+        lambda id_type, stremio_id, working_addons, **kwargs: (streams, ["https://addon"]),
+    )
+    monkeypatch.setattr(
+        stremio_client,
+        "search_remaining_addons_for_streams",
+        lambda id_type, stremio_id, excluded_addons, **kwargs: ([], []),
+    )
+    monkeypatch.setattr(stremio_client.settings, "DRY_RUN", False)
+
+    def fake_download(download_url, filename, **kwargs):
+        download_calls.append(download_url)
+        if "720" in download_url:
+            raise RuntimeError("preferred stream is offline")
+
+    monkeypatch.setattr(stremio_client, "download_stream_to_file", fake_download)
+
+    result = stremio_client.search_and_download(
+        "The Circle",
+        imdb_id="tt9581768",
+        season=8,
+        episode=13,
+        folder_path=str(tmp_path),
+        working_addons=["https://addon"],
+        preferred_quality="1080p",
+        preferred_stream_title="The Circle US S08E13 720p HEVC x265-MeGusta",
+    )
+
+    assert result["success"] is True
+    assert download_calls == ["https://dl.test/720.mkv", "https://dl.test/1080.mkv"]
+
+
 def test_retry_with_real_debrid_without_info_hash_returns_none(monkeypatch, tmp_path):
     calls = []
 
